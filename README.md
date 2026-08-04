@@ -6,18 +6,33 @@ renders daily / monthly reports backed by MongoDB.
 
 <img src="docs/img/dashboard-today.jpeg" width="300" alt="Measurement screen showing live PM2.5 and PM10 from a node">
 
-## Where this sits
+## Data flow
 
-```
- nRF5340 node          this app                  Cloud Run              Atlas
-┌────────────┐  BLE   ┌─────────────────┐  HTTPS  ┌────────────┐        ┌───────┐
-│ SEN54      │───────▶│ sentinel-app    │────────▶│ sentinel-  │───────▶│Mongo  │
-│ BMV080     │  GATT  │ Flutter         │  Bearer │ api        │ upsert │  DB   │
-│ SHT40      │ notify │ SQLite (source  │   key   │ FastAPI    │        │       │
-│ 60 s/record│        │  of truth)      │         │            │        │       │
-└────────────┘        └─────────────────┘         └────────────┘        └───────┘
-      seq 0,1,2…          idempotent store           idempotent           unique
-                          works offline               $setOnInsert      (device,seq)
+```mermaid
+flowchart LR
+    subgraph NODE["nRF5340 node"]
+        S["SEN54 · BMV080 · SHT40<br/>I2C, 1 Hz"] --> R["record every 60 s<br/>seq 0,1,2…"]
+        R --> F[("flash ring buffer<br/>24 h")]
+    end
+
+    subgraph APP["sentinel-app (phone)"]
+        P["parse + CRC16<br/>reject bad frames"] --> L[("SQLite<br/>source of truth")]
+        L --> V["measurements<br/>daily · monthly"]
+        L --> Q["upload queue<br/>retries on failure"]
+    end
+
+    subgraph CLOUD["Cloud Run"]
+        A["sentinel-api<br/>FastAPI"]
+    end
+
+    F -->|"BLE GATT notify<br/>SNTL frame"| P
+    Q -->|"HTTPS + bearer key<br/>batch ≤ 1000"| A
+    A -->|"upsert $setOnInsert"| M[("MongoDB Atlas<br/>unique device_id+seq")]
+    M -->|"aggregate"| A
+    A -->|"summary · series"| V
+
+    style L stroke-width:3px
+    style M stroke-width:3px
 ```
 
 **The phone is the source of truth, not the server.** Frames land in SQLite
@@ -25,6 +40,42 @@ first; upload happens afterwards and is allowed to fail. On a site with no
 signal nothing is lost — the batch is retried later. Every layer keys on
 `(device_id, seq)`, so re-sending the same batch any number of times converges
 to the same result.
+
+### One sync, end to end
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant App as sentinel-app
+    participant N as Node
+    participant API as sentinel-api
+    participant DB as MongoDB
+
+    U->>App: 기기 검색
+    App->>N: BLE scan (all devices, node badged)
+    U->>App: pick a node
+    App->>App: lastSeq from SQLite
+    App->>N: 0x01 + firstSeq (= lastSeq + 1)
+    N-->>App: SNTL frame, chunked over notify
+    App->>App: CRC16 check — bad frame is dropped whole
+    App->>App: re-anchor timestamps if RTC_UNSET
+    App->>App: INSERT OR IGNORE (device_id, seq)
+    Note over App: saved. sync already counts as success
+
+    App->>API: POST /v1/devices (upsert)
+    App->>API: POST /v1/readings (batch)
+    API->>DB: bulk upsert, $setOnInsert
+    DB-->>API: inserted / duplicated
+    API-->>App: counts
+    Note over App,API: offline? stays queued, retried next time
+
+    U->>App: 계측
+    App->>API: GET /devices/{id}/summary
+    API->>DB: aggregate — hourly buckets, exceedance
+    DB-->>API: points
+    API-->>App: one payload, whole screen
+    Note over App: server unreachable → draw from SQLite,<br/>label it 오프라인
+```
 
 ## Two screens
 
