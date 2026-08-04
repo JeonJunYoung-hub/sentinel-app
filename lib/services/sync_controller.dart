@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../config.dart';
 import '../data/api_client.dart';
@@ -10,10 +11,16 @@ import 'nfc_service.dart';
 import 'uploader.dart';
 
 enum SyncPhase {
-  /// 대기 — 태그를 갖다 대기 전.
+  /// 대기 — 시작 전.
   idle,
 
+  /// 주변 노드를 훑는 중 (블루투스 진입점).
+  scanning,
+
   /// NFC 세션이 열려 태그를 기다리는 중.
+  ///
+  /// ⚠ NFC 는 유료 Apple Developer 계정이 있어야 켜진다. 지금은
+  ///   [startBle] 로 들어오므로 이 단계를 지나지 않는다.
   waitingTag,
 
   /// 태그를 읽고 노드에 접속하는 중.
@@ -81,12 +88,96 @@ class SyncController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// NFC 세션을 열고 태그를 기다린다.
-  Future<void> start() async {
+  /// 주변 노드를 훑는다. 사용자가 목록에서 고르면 [connect] 로 넘긴다.
+  ///
+  /// NFC 대신 쓰는 진입점 — iOS 무료 계정으로는 NFC entitlement 를
+  /// 프로비저닝할 수 없어 블루투스로만 붙는다.
+  Future<List<ScanResult>> scan() async {
+    if (isBusy) return const [];
+    _reset();
+    _set(SyncPhase.scanning);
+    try {
+      final found = await _ble.findNodes();
+      _set(SyncPhase.idle);
+      return found;
+    } catch (e) {
+      _set(SyncPhase.failed, error: '$e');
+      return const [];
+    }
+  }
+
+  /// 고른 노드에 붙어 프레임을 받고 저장한다.
+  ///
+  /// [bleId] 는 [ScanResult.device.remoteId] 문자열.
+  /// [advertisedName] 이 노드의 기기 ID 면 이어받기 시작점을 정확히 잡는다.
+  /// 몰라도 동작한다 — 저장이 멱등이라 처음부터 다시 받아도 중복이 안 생긴다.
+  Future<void> connect({required String bleId, String? advertisedName}) async {
     if (isBusy) return;
+    _reset();
+    _cancelled = false;
+    _set(SyncPhase.connecting);
+
+    try {
+      // 광고 이름을 기기 ID 로 본다. 틀렸으면 sinceSeq 가 0 이 될 뿐이다.
+      final key = advertisedName?.isNotEmpty == true ? advertisedName! : bleId;
+      _deviceId = advertisedName;
+      final sinceSeq = await _db.lastSeq(key);
+
+      final bytes = await _ble.download(
+        sinceSeq: sinceSeq,
+        bleId: bleId,
+        onProgress: _onProgress,
+      );
+      if (_cancelled) return;
+      await _ingest(bytes);
+    } catch (e) {
+      // 사용자가 취소한 것을 실패로 표시하지 않는다.
+      if (_cancelled) {
+        _set(SyncPhase.idle);
+      } else {
+        _set(SyncPhase.failed, error: '$e');
+      }
+    }
+  }
+
+  bool _cancelled = false;
+
+  /// 접속·수신 중에 사용자가 그만두는 경우. 실수로 눌렀을 때 빠져나갈 길이
+  /// 없으면 타임아웃(최대 60초)까지 갇힌다.
+  ///
+  /// 이미 저장 단계(saving)로 넘어갔으면 되돌리지 않는다 — 받은 데이터를
+  /// 버릴 이유가 없고, 저장은 어차피 금방 끝난다.
+  Future<void> cancelTransfer() async {
+    if (_phase != SyncPhase.connecting &&
+        _phase != SyncPhase.downloading &&
+        _phase != SyncPhase.scanning) {
+      return;
+    }
+    _cancelled = true;
+    await _ble.abort();
+    _set(SyncPhase.idle);
+  }
+
+  void _reset() {
     _progress = null;
     _result = null;
     _deviceId = null;
+    _uploadOutcome = null;
+  }
+
+  void _onProgress(BleTransferProgress p) {
+    _progress = p;
+    if (_phase != SyncPhase.downloading) _phase = SyncPhase.downloading;
+    notifyListeners();
+  }
+
+  /// NFC 세션을 열고 태그를 기다린다.
+  ///
+  /// ⚠ 유료 Apple Developer 계정 + entitlement 가 있어야 동작한다.
+  ///   지금 빌드는 [scan]/[connect] 로 들어온다.
+  Future<void> start() async {
+    if (isBusy) return;
+    _reset();
     _set(SyncPhase.waitingTag);
 
     await _nfc.startSession(
@@ -114,12 +205,15 @@ class SyncController extends ChangeNotifier {
   }
 
   Future<void> _handle(NfcScanResult scan) async {
-    final bytes = switch (scan) {
+    await _ingest(switch (scan) {
       // 태그 자체에 프레임이 들어 있던 경우 — BLE 없이 바로 저장.
       NfcFrameResult(bytes: final b) => b,
       NfcHandshakeResult(handshake: final h) => await _downloadOverBle(h),
-    };
+    });
+  }
 
+  /// 받은 프레임을 검증·저장하고 서버로 올린다. NFC/블루투스 공통 꼬리.
+  Future<void> _ingest(Uint8List bytes) async {
     _set(SyncPhase.saving);
     final packet = SentinelPacket.parse(bytes);
     _deviceId = packet.deviceId;
@@ -174,13 +268,7 @@ class SyncController extends ChangeNotifier {
     return _ble.download(
       sinceSeq: sinceSeq,
       bleId: handshake.bleId,
-      onProgress: (p) {
-        _progress = p;
-        if (_phase != SyncPhase.downloading) {
-          _phase = SyncPhase.downloading;
-        }
-        notifyListeners();
-      },
+      onProgress: _onProgress,
     );
   }
 

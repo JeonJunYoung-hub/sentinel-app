@@ -42,6 +42,70 @@ class HourBucket {
   final int maxPm10;
 }
 
+/// 하루치를 한 점으로 묶은 값. 월간 리포트 차트·표가 이걸 쓴다.
+class DayBucket {
+  const DayBucket({
+    required this.day,
+    required this.avgPm25,
+    required this.maxPm25,
+    required this.avgPm10,
+    required this.maxPm10,
+  });
+
+  /// 로컬 시간대 기준 그 날 00:00.
+  final DateTime day;
+  final double avgPm25;
+  final int maxPm25;
+  final double avgPm10;
+  final int maxPm10;
+
+  bool get exceeded => maxPm10 >= AirKorea.pm10Watch;
+}
+
+/// 월간 리포트 한 장.
+class MonthlyReport {
+  const MonthlyReport({
+    required this.month,
+    required this.days,
+    required this.exceedDays,
+    required this.exceedHours,
+    required this.alerts,
+    required this.alertLevel,
+    this.source = DashboardSource.local,
+  });
+
+  /// 대상 월의 1일 00:00 (로컬).
+  final DateTime month;
+  final List<DayBucket> days;
+
+  /// 일 최고 PM10 이 주의보 기준(150)을 넘은 날 수.
+  final int exceedDays;
+
+  /// 시간당 평균 PM10 이 기준을 넘은 시간 수.
+  /// 발령 판정과 같은 기준(법령상 시간당 평균)이라 일 단위 초과와 값이 다르다.
+  final int exceedHours;
+
+  final List<AlertEvent> alerts;
+
+  /// 이 달에 도달한 가장 높은 발령 단계.
+  final AirAlertLevel alertLevel;
+
+  final DashboardSource source;
+
+  bool get isEmpty => days.isEmpty;
+
+  int get maxPm10 =>
+      days.fold(0, (a, d) => d.maxPm10 > a ? d.maxPm10 : a);
+
+  double get avgPm10 => days.isEmpty
+      ? 0
+      : days.map((d) => d.avgPm10).reduce((a, b) => a + b) / days.length;
+
+  double get avgPm25 => days.isEmpty
+      ? 0
+      : days.map((d) => d.avgPm25).reduce((a, b) => a + b) / days.length;
+}
+
 class AlertEvent {
   const AlertEvent({
     required this.peakAt,
@@ -175,6 +239,174 @@ class ReadingRepository {
     return events.reversed.toList();
   }
 
+  /// 한 달치 리포트. 시간 버킷을 받아 앱에서 일 단위로 다시 묶는다.
+  ///
+  /// 서버에 1시간 간격으로 한 번만 요청한다 (한 달 ≈ 720점). 일별 집계와
+  /// 발령 판정을 같은 원본에서 뽑아야 둘이 어긋나지 않는다.
+  Future<MonthlyReport> loadMonthly(String deviceId, {DateTime? month}) async {
+    final base = month ?? DateTime.now();
+    final from = DateTime(base.year, base.month);
+    final to = DateTime(base.year, base.month + 1);
+
+    final api = _api;
+    if (api != null) {
+      try {
+        final points = await api.series(
+          deviceId: deviceId,
+          from: from,
+          to: to,
+          intervalSeconds: 3600,
+        );
+        return _monthlyFrom(
+          from,
+          [
+            for (final p in points)
+              HourBucket(
+                hour: p.ts.toLocal(),
+                avgPm25: p.pm25Avg,
+                maxPm25: p.pm25Max,
+                avgPm10: p.pm10Avg,
+                maxPm10: p.pm10Max,
+              ),
+          ],
+          DashboardSource.remote,
+        );
+      } on ApiException catch (e) {
+        debugPrint('월간 서버 조회 실패 — 로컬 데이터로 그립니다: $e');
+      }
+    }
+
+    return _monthlyFrom(
+      from,
+      await _localHourly(deviceId, from, to),
+      DashboardSource.local,
+    );
+  }
+
+  MonthlyReport _monthlyFrom(
+    DateTime month,
+    List<HourBucket> hourly,
+    DashboardSource source,
+  ) {
+    // 시간 버킷을 로컬 날짜로 접는다.
+    final byDay = <DateTime, List<HourBucket>>{};
+    for (final h in hourly) {
+      byDay.putIfAbsent(DateTime(h.hour.year, h.hour.month, h.hour.day), () => [])
+          .add(h);
+    }
+
+    final days = <DayBucket>[];
+    for (final entry in byDay.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key))) {
+      final hours = entry.value;
+      // 시간 버킷의 평균을 다시 평균낸다. 시간마다 표본 수가 달라도
+      // 리포트 용도(추세)에는 충분하고, 원시 데이터를 다시 받지 않아도 된다.
+      // ponytail: 표본 가중 평균이 필요해지면 서버 응답의 count 를 쓰면 된다.
+      days.add(
+        DayBucket(
+          day: entry.key,
+          avgPm25:
+              hours.map((h) => h.avgPm25).reduce((a, b) => a + b) / hours.length,
+          maxPm25: hours.map((h) => h.maxPm25).reduce((a, b) => a > b ? a : b),
+          avgPm10:
+              hours.map((h) => h.avgPm10).reduce((a, b) => a + b) / hours.length,
+          maxPm10: hours.map((h) => h.maxPm10).reduce((a, b) => a > b ? a : b),
+        ),
+      );
+    }
+
+    return MonthlyReport(
+      month: month,
+      days: days,
+      exceedDays: days.where((d) => d.exceeded).length,
+      exceedHours:
+          hourly.where((h) => h.avgPm10 >= AirKorea.pm10Watch).length,
+      alerts: _alertsFromHours(hourly),
+      alertLevel: _alertLevel(hourly),
+      source: source,
+    );
+  }
+
+  /// 시간 버킷에서 연속 초과 구간을 발령 이력으로 묶는다.
+  /// 한 시간이라도 끊기면 별개 구간으로 본다 (지속이 깨진 것으로 본다).
+  List<AlertEvent> _alertsFromHours(List<HourBucket> hourly) {
+    final events = <AlertEvent>[];
+    HourBucket? peak;
+    HourBucket? previous;
+    var hours = 0;
+
+    void flush() {
+      // 법령 기준은 2시간 이상 지속이다. 1시간짜리는 발령이 아니다.
+      if (peak != null && hours >= AirKorea.sustained.inHours) {
+        events.add(
+          AlertEvent(
+            peakAt: peak!.hour,
+            peakPm10: peak!.maxPm10,
+            duration: Duration(hours: hours),
+          ),
+        );
+      }
+      peak = null;
+      hours = 0;
+    }
+
+    for (final h in hourly) {
+      final last = previous;
+      if (last != null &&
+          h.hour.difference(last.hour) != const Duration(hours: 1)) {
+        flush();
+      }
+      previous = h;
+
+      if (h.avgPm10 >= AirKorea.pm10Watch) {
+        hours++;
+        if (peak == null || h.maxPm10 > peak!.maxPm10) peak = h;
+      } else {
+        flush();
+      }
+    }
+    flush();
+    return events.reversed.toList();
+  }
+
+  /// SQLite 에서 임의 구간의 시간 버킷을 뽑는다.
+  Future<List<HourBucket>> _localHourly(
+    String deviceId,
+    DateTime from,
+    DateTime to,
+  ) async {
+    final fromTs = from.millisecondsSinceEpoch ~/ 1000;
+    final toTs = to.millisecondsSinceEpoch ~/ 1000;
+    // 로컬 시간대로 버킷을 나누기 위한 오프셋. SQLite 에는 시간대 개념이 없다.
+    final offset = from.timeZoneOffset.inSeconds;
+
+    final rows = await _db.raw.rawQuery(
+      '''
+      SELECT ((ts + ?) / 3600) AS bucket,
+             AVG(pm25) AS avg_pm25, MAX(pm25) AS max_pm25,
+             AVG(pm10) AS avg_pm10, MAX(pm10) AS max_pm10
+      FROM readings
+      WHERE device_id = ? AND ts >= ? AND ts < ?
+      GROUP BY bucket
+      ORDER BY bucket
+      ''',
+      [offset, deviceId, fromTs, toTs],
+    );
+
+    return rows.map((r) {
+      final bucket = (r['bucket']! as num).toInt();
+      return HourBucket(
+        hour: DateTime.fromMillisecondsSinceEpoch(
+          (bucket * 3600 - offset) * 1000,
+        ),
+        avgPm25: (r['avg_pm25']! as num).toDouble(),
+        maxPm25: (r['max_pm25']! as num).toInt(),
+        avgPm10: (r['avg_pm10']! as num).toDouble(),
+        maxPm10: (r['max_pm10']! as num).toInt(),
+      );
+    }).toList();
+  }
+
   /// SQLite 만 읽는 경로. 오프라인이거나 과거 날짜를 볼 때 쓴다.
   Future<DashboardData> loadLocalDashboard(
     String deviceId, {
@@ -188,8 +420,6 @@ class ReadingRepository {
     final to = from.add(const Duration(days: 1));
     final fromTs = from.millisecondsSinceEpoch ~/ 1000;
     final toTs = to.millisecondsSinceEpoch ~/ 1000;
-    // 로컬 시간대로 버킷을 나누기 위한 오프셋. SQLite 에는 시간대 개념이 없다.
-    final offset = from.timeZoneOffset.inSeconds;
 
     final latestRows = await _db.raw.query(
       'readings',
@@ -209,32 +439,7 @@ class ReadingRepository {
       [AirKorea.pm10Watch, deviceId, fromTs, toTs],
     );
 
-    final bucketRows = await _db.raw.rawQuery(
-      '''
-      SELECT ((ts + ?) / 3600) AS bucket,
-             AVG(pm25) AS avg_pm25, MAX(pm25) AS max_pm25,
-             AVG(pm10) AS avg_pm10, MAX(pm10) AS max_pm10
-      FROM readings
-      WHERE device_id = ? AND ts >= ? AND ts < ?
-      GROUP BY bucket
-      ORDER BY bucket
-      ''',
-      [offset, deviceId, fromTs, toTs],
-    );
-
-    final buckets = bucketRows.map((r) {
-      final bucket = (r['bucket']! as num).toInt();
-      return HourBucket(
-        hour: DateTime.fromMillisecondsSinceEpoch(
-          (bucket * 3600 - offset) * 1000,
-        ),
-        avgPm25: (r['avg_pm25']! as num).toDouble(),
-        maxPm25: (r['max_pm25']! as num).toInt(),
-        avgPm10: (r['avg_pm10']! as num).toDouble(),
-        maxPm10: (r['max_pm10']! as num).toInt(),
-      );
-    }).toList();
-
+    final buckets = await _localHourly(deviceId, from, to);
     final exceedCount = (todayRows.first['exceed_count'] as int?) ?? 0;
 
     return DashboardData(
@@ -356,24 +561,40 @@ class ReadingRepository {
       return a + (b - a) * t;
     }
 
+    // 날짜별 농도 배율. [0] 이 오늘이고 1.0 이라 오늘 값은 위 앵커 그대로다.
+    // 월간 리포트가 볼 만하도록 초과일과 평온한 날을 섞어 뒀다.
+    // 난수를 쓰지 않는다 — 실행할 때마다 화면이 바뀌면 눈으로 비교가 안 된다.
+    const dayFactors = <double>[
+      1.00, 0.62, 0.55, 0.81, 1.18, 0.47, 0.40,
+      0.73, 0.95, 1.32, 0.58, 0.44, 0.66, 0.88,
+      1.05, 0.51, 0.43, 0.77, 1.22, 0.60, 0.49,
+    ];
+
     final now = DateTime.now();
-    final start = DateTime(now.year, now.month, now.day, 7);
+    final today = DateTime(now.year, now.month, now.day, 7);
     final readings = <Reading>[];
-    for (var i = 0; i < 12 * 60; i++) {
-      final at = start.add(Duration(minutes: i));
-      final hour = 7 + i / 60.0;
-      final pm10 = interpolate(pm10Anchors, hour).round();
-      readings.add(
-        Reading(
-          deviceId: deviceId,
-          seq: i,
-          ts: at.toUtc(),
-          pm25: interpolate(pm25Anchors, hour).round(),
-          pm10: pm10,
-          flags: pm10 >= AirKorea.pm10Watch ? NodeFlags.thresholdExceeded : 0,
-          battery: math.max(60, 100 - i ~/ 30),
-        ),
-      );
+    var seq = 0;
+
+    // 오래된 날부터 넣어야 seq 가 시간 순으로 증가한다.
+    for (var d = dayFactors.length - 1; d >= 0; d--) {
+      final factor = dayFactors[d];
+      final start = today.subtract(Duration(days: d));
+      for (var i = 0; i < 12 * 60; i++) {
+        final at = start.add(Duration(minutes: i));
+        final hour = 7 + i / 60.0;
+        final pm10 = (interpolate(pm10Anchors, hour) * factor).round();
+        readings.add(
+          Reading(
+            deviceId: deviceId,
+            seq: seq++,
+            ts: at.toUtc(),
+            pm25: (interpolate(pm25Anchors, hour) * factor).round(),
+            pm10: pm10,
+            flags: pm10 >= AirKorea.pm10Watch ? NodeFlags.thresholdExceeded : 0,
+            battery: math.max(60, 100 - i ~/ 30),
+          ),
+        );
+      }
     }
 
     await _db.upsertDevice(

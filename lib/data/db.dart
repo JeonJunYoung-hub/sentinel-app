@@ -95,9 +95,27 @@ class SentinelDb {
     return rows.isEmpty ? null : DeviceInfo.fromRow(rows.first);
   }
 
+  /// 최근 동기화 순. 기기 선택 목록이 이 순서로 뜬다.
   Future<List<DeviceInfo>> devices() async {
-    final rows = await _db.query('devices', orderBy: 'device_id');
+    final rows = await _db.query(
+      'devices',
+      orderBy: 'last_sync_at IS NULL, last_sync_at DESC, device_id',
+    );
     return rows.map(DeviceInfo.fromRow).toList();
+  }
+
+  /// 가장 최근에 동기화한 기기. 계측 화면이 이걸 따라간다.
+  ///
+  /// 기기 ID 알파벳 순으로 고르면 새로 붙인 노드가 뒤로 밀려서, 방금 받아온
+  /// 데이터를 두고 엉뚱한 기기를 보여주게 된다. 한 번도 동기화한 적 없는
+  /// 기기(NULL)는 맨 뒤로 보낸다.
+  Future<DeviceInfo?> latestDevice() async {
+    final rows = await _db.query(
+      'devices',
+      orderBy: 'last_sync_at IS NULL, last_sync_at DESC, device_id',
+      limit: 1,
+    );
+    return rows.isEmpty ? null : DeviceInfo.fromRow(rows.first);
   }
 
   /// 멱등 저장. 같은 (device_id, seq) 는 무시된다.
@@ -159,6 +177,20 @@ class SentinelDb {
       [deviceId],
     );
     return (rows.first['s'] as int?) ?? -1;
+  }
+
+  /// 기기와 그 측정값을 통째로 지운다. 서버에 올린 것까지 지우지는 않는다.
+  ///
+  /// 잘못 붙은 기기나 시험용 데이터를 화면에서 치우는 용도다.
+  /// 다시 동기화하면 노드가 처음부터 보내므로 되살릴 수 있다.
+  Future<int> deleteDevice(String deviceId) async {
+    final removed = await _db.delete(
+      'readings',
+      where: 'device_id = ?',
+      whereArgs: [deviceId],
+    );
+    await _db.delete('devices', where: 'device_id = ?', whereArgs: [deviceId]);
+    return removed;
   }
 
   Future<void> close() async {

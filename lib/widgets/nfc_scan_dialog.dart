@@ -21,6 +21,7 @@ class NfcScanDialog extends StatelessWidget {
   final VoidCallback? onCancel;
 
   static (String, String) labelsFor(SyncPhase phase) => switch (phase) {
+    SyncPhase.scanning => ('노드 검색', '주변 노드를 찾는 중입니다'),
     SyncPhase.waitingTag => ('NFC 태그 읽기', '노드에 휴대폰을 갖다 대세요'),
     SyncPhase.connecting => ('노드 접속', '블루투스로 연결하는 중입니다'),
     SyncPhase.downloading => ('데이터 수신', '측정 데이터를 받는 중입니다'),
@@ -28,7 +29,7 @@ class NfcScanDialog extends StatelessWidget {
     SyncPhase.uploading => ('서버 전송', '측정 데이터를 클라우드로 올립니다'),
     SyncPhase.done => ('완료', '동기화가 끝났습니다'),
     SyncPhase.failed => ('실패', '다시 시도해 주세요'),
-    SyncPhase.idle => ('NFC 태그 읽기', '대기 중'),
+    SyncPhase.idle => ('노드 연결', '대기 중'),
   };
 
   @override

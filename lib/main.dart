@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/date_symbol_data_local.dart';
 
 import 'config.dart';
 import 'data/api_client.dart';
@@ -10,11 +11,19 @@ import 'theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // 일간 리포트가 요일('E')을 찍는다. 이걸 안 하면 DateFormat 이 던진다.
+  await initializeDateFormatting('ko');
+
   final db = await SentinelDb.open();
 
   // API_BASE_URL 을 주지 않으면 서버 없이 SQLite 만으로 동작한다.
   final api = AppConfig.useApi
-      ? ApiClient(baseUrl: AppConfig.apiBaseUrl)
+      ? ApiClient(
+          baseUrl: AppConfig.apiBaseUrl,
+          tokenProvider: AppConfig.apiKey.isEmpty
+              ? null
+              : () async => AppConfig.apiKey,
+        )
       : null;
   final repository = ReadingRepository(db, api: api);
 
@@ -23,27 +32,18 @@ Future<void> main() async {
     await repository.seedSampleDataIfEmpty();
   }
 
-  final devices = await db.devices();
-  runApp(
-    SentinelApp(
-      repository: repository,
-      api: api,
-      deviceId: devices.isEmpty ? 'SL-A3F92C' : devices.first.deviceId,
-    ),
-  );
+  runApp(SentinelApp(repository: repository, api: api));
 }
 
 class SentinelApp extends StatelessWidget {
   const SentinelApp({
     super.key,
     required this.repository,
-    required this.deviceId,
     this.api,
   });
 
   final ReadingRepository repository;
   final ApiClient? api;
-  final String deviceId;
 
   @override
   Widget build(BuildContext context) {
@@ -51,11 +51,7 @@ class SentinelApp extends StatelessWidget {
       title: 'Sentinel Labs',
       debugShowCheckedModeBanner: false,
       theme: buildSentinelTheme(),
-      home: HomeShell(
-        repository: repository,
-        api: api,
-        deviceId: deviceId,
-      ),
+      home: HomeShell(repository: repository, api: api),
     );
   }
 }

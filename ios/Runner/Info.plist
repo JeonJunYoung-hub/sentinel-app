@@ -30,11 +30,6 @@
 	<string>측정 노드를 인식해 저장된 측정 데이터를 가져오기 위해 NFC를 사용합니다.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>측정 노드에서 측정 데이터를 내려받기 위해 블루투스를 사용합니다.</string>
-	<key>com.apple.developer.nfc.readersession.formats</key>
-	<array>
-		<string>NDEF</string>
-		<string>TAG</string>
-	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

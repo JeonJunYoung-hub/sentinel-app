@@ -4,20 +4,18 @@ import '../data/api_client.dart';
 import '../data/db.dart';
 import '../data/reading_repository.dart';
 import '../services/uploader.dart';
+import 'ble_setup_screen.dart';
 import 'dashboard_screen.dart';
-import 'nfc_setup_screen.dart';
 
-/// 하단 탭으로 '계측'(데이터 출력)과 'NFC 연결'을 오간다.
+/// 하단 탭으로 '계측'(데이터 출력)과 '블루투스'(노드 연결)를 오간다.
 class HomeShell extends StatefulWidget {
   const HomeShell({
     super.key,
     required this.repository,
-    required this.deviceId,
     this.api,
   });
 
   final ReadingRepository repository;
-  final String deviceId;
   final ApiClient? api;
 
   @override
@@ -48,9 +46,10 @@ class _HomeShellState extends State<HomeShell> {
           DashboardScreen(
             key: _dashboardKey,
             repository: widget.repository,
-            deviceId: widget.deviceId,
+            db: SentinelDb.instance,
+            api: api,
           ),
-          NfcSetupScreen(
+          BleSetupScreen(
             uploader: api == null
                 ? null
                 : Uploader(db: SentinelDb.instance, api: api),
@@ -66,8 +65,8 @@ class _HomeShellState extends State<HomeShell> {
             label: '계측',
           ),
           NavigationDestination(
-            icon: Icon(Icons.nfc),
-            label: 'NFC 연결',
+            icon: Icon(Icons.bluetooth),
+            label: '블루투스',
           ),
         ],
       ),

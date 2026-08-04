@@ -37,12 +37,15 @@ class ApiClient {
       Uri.parse('$baseUrl$path').replace(queryParameters: query);
 
   Never _fail(http.Response response) {
+    // FastAPI 는 `content-type: application/json` 을 charset 없이 보낸다.
+    // 그러면 http 패키지의 `.body` 가 latin-1 로 읽어 한글 에러 메시지가
+    // 통째로 깨진다. 바이트에서 직접 UTF-8 로 푼다.
+    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
     String detail;
     try {
-      detail = (jsonDecode(response.body) as Map)['detail']?.toString() ??
-          response.body;
+      detail = (jsonDecode(body) as Map)['detail']?.toString() ?? body;
     } catch (_) {
-      detail = response.body;
+      detail = body;
     }
     throw ApiException(response.statusCode, detail);
   }
@@ -112,6 +115,37 @@ class ApiClient {
       duplicated: body['duplicated'] as int,
       flagged: (body['flagged'] as int?) ?? 0,
     );
+  });
+
+  /// 기간별 이력. [intervalSeconds] 단위로 서버가 다운샘플링해 준다.
+  ///
+  /// 한 달치 원시 데이터(43,000점)를 그대로 받으면 렌더링이 불가능하므로
+  /// 리포트는 1시간(3600) 간격으로 받아 앱에서 일 단위로 다시 묶는다.
+  Future<List<RemotePoint>> series({
+    required String deviceId,
+    required DateTime from,
+    required DateTime to,
+    int intervalSeconds = 3600,
+  }) => _guard(() async {
+    final response = await _http
+        .get(
+          _uri('/v1/readings', {
+            'device_id': deviceId,
+            'from': from.toUtc().toIso8601String(),
+            'to': to.toUtc().toIso8601String(),
+            'interval': '$intervalSeconds',
+          }),
+          headers: await _headers(),
+        )
+        .timeout(timeout);
+    if (response.statusCode != 200) _fail(response);
+
+    final body =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    return [
+      for (final p in (body['points'] as List? ?? const []))
+        RemotePoint.fromJson(p as Map<String, dynamic>),
+    ];
   });
 
   /// 계측 화면 한 장에 필요한 값을 한 번에 받는다.

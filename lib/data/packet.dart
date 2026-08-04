@@ -98,18 +98,38 @@ class SentinelPacket {
 
     final reference = now ?? DateTime.now().toUtc();
     final count = view.getUint16(6, Endian.little);
+
+    // RTC 없는 노드는 ts 자리에 부팅 후 경과 초(카운터)를 넣는다.
+    // 가장 큰 카운터를 '지금'으로 잡아 나머지를 역산한다 — 접속 시점에
+    // 시각을 넣어 줘도 **이미 기록된** 레코드는 고쳐지지 않기 때문이다.
+    //
+    // ponytail: 마지막 레코드가 방금 측정된 것이라고 가정한다. 노드를 껐다가
+    //           한참 뒤에 동기화하면 그 공백만큼 전체가 밀린다. 정확히 하려면
+    //           펌웨어가 '전송 시점의 현재 카운터'를 함께 보내야 한다.
+    var anchor = 0;
+    for (var i = 0; i < count; i++) {
+      final o = headerSize + i * recordSize;
+      if (view.getUint8(o + 12) & NodeFlags.rtcUnset != 0) {
+        final counter = view.getUint32(o + 4, Endian.little);
+        if (counter > anchor) anchor = counter;
+      }
+    }
+
     final readings = <Reading>[];
 
     for (var i = 0; i < count; i++) {
       final o = headerSize + i * recordSize;
-      final ts = DateTime.fromMillisecondsSinceEpoch(
-        view.getUint32(o + 4, Endian.little) * 1000,
-        isUtc: true,
-      );
+      final raw = view.getUint32(o + 4, Endian.little);
       final flags = view.getUint8(o + 12);
+      final derived = flags & NodeFlags.rtcUnset != 0;
+
+      final ts = derived
+          ? reference.subtract(Duration(seconds: anchor - raw))
+          : DateTime.fromMillisecondsSinceEpoch(raw * 1000, isUtc: true);
 
       // 이상값 비파기 원칙: 버리지 않고 태그만 붙인다.
       final quality = <String>[
+        if (derived) QualityTag.tsDerived,
         if (ts.isAfter(reference.add(const Duration(minutes: 5))))
           QualityTag.tsFuture,
         if (ts.isBefore(reference.subtract(const Duration(days: 365))))

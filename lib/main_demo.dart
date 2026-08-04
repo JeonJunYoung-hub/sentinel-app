@@ -89,9 +89,11 @@ class _DemoShellState extends State<_DemoShell> {
         children: [
           _Page(
             title: '계측',
+            // 계측 화면은 스스로 스크롤하는 전체화면 레이아웃이다.
+            fill: true,
             child: MeasurementCard(data: _demoData()),
           ),
-          const _NfcDemoPage(),
+          const _BleDemoPage(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -99,7 +101,7 @@ class _DemoShellState extends State<_DemoShell> {
         onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.show_chart), label: '계측'),
-          NavigationDestination(icon: Icon(Icons.nfc), label: 'NFC 연결'),
+          NavigationDestination(icon: Icon(Icons.bluetooth), label: '블루투스'),
         ],
       ),
     );
@@ -107,20 +109,26 @@ class _DemoShellState extends State<_DemoShell> {
 }
 
 class _Page extends StatelessWidget {
-  const _Page({required this.title, required this.child});
+  const _Page({required this.title, required this.child, this.fill = false});
 
   final String title;
   final Widget child;
 
+  /// child 가 스스로 스크롤하고 화면을 꽉 채우면 true — 감싸지 않는다.
+  final bool fill;
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          title,
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-        ),
+    final appBar = AppBar(
+      title: Text(
+        title,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
       ),
+    );
+    if (fill) return Scaffold(appBar: appBar, body: child);
+
+    return Scaffold(
+      appBar: appBar,
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Center(
@@ -134,9 +142,12 @@ class _Page extends StatelessWidget {
   }
 }
 
-/// 실제 화면과 같은 구성. 태깅 대신 창만 띄워 보여준다.
-class _NfcDemoPage extends StatelessWidget {
-  const _NfcDemoPage();
+/// 실제 화면과 같은 구성. 스캔 대신 가짜 노드 목록을 보여준다.
+///
+/// ⚠ ble_setup_screen.dart 의 markup 을 베껴 온 것이라 한쪽만 고치면 어긋난다.
+///   실제 화면은 SentinelDb 가 필요해서 웹 데모에 그대로 못 올린다.
+class _BleDemoPage extends StatelessWidget {
+  const _BleDemoPage();
 
   void _showDialog(BuildContext context, SyncPhase phase) {
     showDialog<void>(
@@ -152,7 +163,7 @@ class _NfcDemoPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _Page(
-      title: 'NFC 연결',
+      title: '블루투스',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -162,39 +173,24 @@ class _NfcDemoPage extends StatelessWidget {
             subtitle: '켜짐 — 노드에서 데이터를 받을 수 있습니다',
             ok: true,
           ),
-          const SizedBox(height: 10),
-          const _Tile(
-            icon: Icons.nfc,
-            title: 'NFC',
-            subtitle: '켜짐 — 태그를 읽을 수 있습니다',
-            ok: true,
-          ),
-          const SizedBox(height: 32),
-          Icon(
-            Icons.tap_and_play,
-            size: 96,
-            color: SentinelColors.pm25.withValues(alpha: 0.85),
-          ),
           const SizedBox(height: 20),
-          const Text(
-            '노드에 갖다 대세요',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          FilledButton.icon(
+            onPressed: () => _showDialog(context, SyncPhase.scanning),
+            icon: const Icon(Icons.bluetooth_searching, size: 18),
+            label: const Text('노드 검색'),
+          ),
+          const SizedBox(height: 16),
+          // 스캔 결과 예시. 실제로는 광고 이름과 RSSI 가 들어온다.
+          _NodeRow(
+            name: 'SL-A3F92C',
+            detail: '-58 dBm · 3C:A1:9F:02:BB:41',
+            onTap: () => _showDialog(context, SyncPhase.downloading),
           ),
           const SizedBox(height: 8),
-          const Text(
-            '아래 버튼을 누른 뒤 휴대폰 뒷면을 노드의 NFC 표시에 대세요.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              color: SentinelColors.textSecondary,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 24),
-          FilledButton(
-            onPressed: () => _showDialog(context, SyncPhase.waitingTag),
-            child: const Text('태그 읽기 시작'),
+          _NodeRow(
+            name: 'SL-B71D04',
+            detail: '-79 dBm · 3C:A1:9F:02:C4:07',
+            onTap: () => _showDialog(context, SyncPhase.connecting),
           ),
           const SizedBox(height: 24),
           const Divider(),
@@ -209,7 +205,7 @@ class _NfcDemoPage extends StatelessWidget {
             runSpacing: 8,
             children: [
               for (final phase in [
-                SyncPhase.waitingTag,
+                SyncPhase.scanning,
                 SyncPhase.connecting,
                 SyncPhase.downloading,
                 SyncPhase.uploading,
@@ -223,6 +219,66 @@ class _NfcDemoPage extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _NodeRow extends StatelessWidget {
+  const _NodeRow({
+    required this.name,
+    required this.detail,
+    required this.onTap,
+  });
+
+  final String name;
+  final String detail;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+          decoration: cardDecoration(),
+          child: Row(
+            children: [
+              const Icon(Icons.sensors, size: 20, color: SentinelColors.pm25),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      detail,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: SentinelColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right,
+                size: 20,
+                color: SentinelColors.textMuted,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -27,6 +27,10 @@ class NodeFlags {
 class QualityTag {
   static const tsFuture = 'ts_future';
   static const tsStale = 'ts_stale';
+
+  /// RTC 없는 노드의 카운터를 수신 시각 기준으로 역산한 값.
+  /// 측정값 자체는 정확하지만 시각은 추정이다.
+  static const tsDerived = 'ts_derived';
 }
 
 class Reading {

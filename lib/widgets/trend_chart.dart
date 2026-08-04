@@ -11,17 +11,34 @@ import '../theme.dart';
 /// 중요하고, '오늘 최고 PM10' 카드와 차트 꼭대기가 어긋나면 안 되기 때문이다.
 /// 주의보·경보 발령 판정은 법령상 시간당 평균 기준이므로 그쪽은 평균을 쓴다
 /// (ReadingRepository._alertLevel). 툴팁에서 두 값을 함께 보여준다.
+/// 높이를 주면 그대로 쓰고, 없으면 기존처럼 1.6 비율로 잡는다.
+class _ChartBox extends StatelessWidget {
+  const _ChartBox({required this.height, required this.child});
+
+  final double? height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => height == null
+      ? AspectRatio(aspectRatio: 1.6, child: child)
+      : SizedBox(height: height, child: child);
+}
+
 class TrendChart extends StatelessWidget {
-  const TrendChart({super.key, required this.buckets});
+  const TrendChart({super.key, required this.buckets, this.height});
 
   final List<HourBucket> buckets;
+
+  /// 그래프 높이. null 이면 가로:세로 1.6 비율로 잡는다.
+  /// 전체화면 레이아웃은 남는 세로를 다 쓰려고 값을 직접 넘긴다.
+  final double? height;
 
   @override
   Widget build(BuildContext context) {
     if (buckets.isEmpty) {
-      return const SizedBox(
-        height: 220,
-        child: Center(
+      return SizedBox(
+        height: height ?? 220,
+        child: const Center(
           child: Text(
             '오늘 수집된 데이터가 없습니다',
             style: TextStyle(color: SentinelColors.textMuted, fontSize: 13),
@@ -41,8 +58,8 @@ class TrendChart extends StatelessWidget {
       children: [
         const _Legend(),
         const SizedBox(height: 12),
-        AspectRatio(
-          aspectRatio: 1.6,
+        _ChartBox(
+          height: height,
           child: LineChart(
             LineChartData(
               minX: buckets.first.hour.hour.toDouble(),

@@ -5,6 +5,7 @@ import 'package:sentinel_app/data/models.dart';
 import 'package:sentinel_app/data/reading_repository.dart';
 import 'package:sentinel_app/screens/dashboard_screen.dart';
 import 'package:sentinel_app/theme.dart';
+import 'package:sentinel_app/widgets/status_badge.dart';
 
 /// 설계 문서 그림 3 과 같은 값이 화면에 나오는지 본다.
 void main() {
@@ -63,26 +64,24 @@ void main() {
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
 
+    // 전체화면 레이아웃이라 스스로 스크롤한다 — 감싸면 높이가 무한해져 깨진다.
     await tester.pumpWidget(
       MaterialApp(
         theme: buildSentinelTheme(),
-        home: Scaffold(
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: MeasurementCard(data: data),
-          ),
-        ),
+        home: Scaffold(body: MeasurementCard(data: data)),
       ),
     );
     await tester.pumpAndSettle();
   }
 
-  testWidgets('기기 ID·공구·동기화 시각과 상태 배지를 보여준다', (tester) async {
+  testWidgets('공구·동기화 시각과 상태 배지를 보여준다', (tester) async {
     await pump(tester, build());
 
-    expect(find.text('SL-A3F92C'), findsOneWidget);
     expect(find.text('3공구 · 2분 전 동기화'), findsOneWidget);
     expect(find.text('주의보'), findsOneWidget);
+    // 기기 ID 는 화면 맨 위 선택 줄(_DeviceBar)이 담당한다 — 여기서 또
+    // 보여주면 같은 값이 두 번 뜬다.
+    expect(find.text('SL-A3F92C'), findsNothing);
   });
 
   testWidgets('요약 지표 카드 4종을 보여준다', (tester) async {
@@ -119,6 +118,21 @@ void main() {
       build(pm25: 10, pm10: 20, maxPm10: 40, level: AirAlertLevel.none),
     );
 
-    expect(find.text('좋음'), findsOneWidget);
+    // 히어로 영역이 PM2.5/PM10 각각의 등급도 보여주므로 배지를 콕 집어 본다.
+    expect(
+      find.descendant(
+        of: find.byType(StatusBadge),
+        matching: find.text('좋음'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('오염물질별로 등급을 따로 보여준다', (tester) async {
+    // PM2.5 는 보통(16~35), PM10 은 나쁨(81~150) 인 값.
+    await pump(tester, build(pm25: 30, pm10: 120, maxPm10: 120));
+
+    expect(find.text('보통'), findsOneWidget);
+    expect(find.text('나쁨'), findsOneWidget);
   });
 }
