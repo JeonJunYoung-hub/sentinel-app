@@ -678,22 +678,41 @@ class ReadingRepository {
       ),
     );
     await _db.insertReadings(readings);
+  }
 
-    // 거치형 한 대. 오늘치만 넣는다 — 아래 구역이 그려지는지 보는 용도라
-    // 21일치까지 만들 이유가 없다.
-    final stationary = <Reading>[];
+  /// 거치형 기기 한 대를 예시로 넣는다. 거치형이 한 대라도 있으면 아무것도
+  /// 안 한다 — 진짜 노드가 붙는 순간 이 함수는 조용히 물러난다.
+  ///
+  /// 서버를 붙였을 때도 넣는다. 거치형 펌웨어가 아직 없어서 화면 아래 구역을
+  /// 볼 방법이 이것뿐이기 때문이다. 대신 **서버로는 절대 안 올라간다** —
+  /// 넣자마자 uploaded 로 찍어 업로드 큐에서 빼고, 공구 이름에 (데모) 를
+  /// 박아 화면에서도 진짜 값과 구분되게 한다.
+  ///
+  /// 지울 때는 계측 화면의 기기 선택 시트에서 삭제하면 된다.
+  Future<void> seedStationaryDemoIfNone({
+    String deviceId = 'SL-DEMO1',
+  }) async {
+    if (await _db.latestStationaryDevice() != null) return;
+
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day, 7);
+    final readings = <Reading>[];
+
     for (var i = 0; i < 12 * 60; i++) {
       final hour = 7 + i / 60.0;
-      // 점심(12~13시)에 사람이 빠지는 현장 패턴. 난수를 안 쓰는 이유는 위와 같다.
+      // 점심(12~13시)에 사람이 빠지는 현장 패턴. 난수를 쓰지 않는다 —
+      // 실행할 때마다 화면이 바뀌면 눈으로 비교가 안 된다.
       final lunch = hour >= 12 && hour < 13;
-      final people = lunch ? 2 : (4 + (i ~/ 90) % 5);
-      stationary.add(
+      final people = lunch ? 2 : 4 + (i ~/ 90) % 5;
+      // 오전에 서서히 오르고 오후에 내려가는 완만한 곡선.
+      final swing = 1 - ((hour - 13) / 6).abs();
+      readings.add(
         Reading(
-          deviceId: 'SL-GATE01',
+          deviceId: deviceId,
           seq: i,
-          ts: today.add(Duration(minutes: i)).toUtc(),
-          pm25: (interpolate(pm25Anchors, hour) * 0.7).round(),
-          pm10: (interpolate(pm10Anchors, hour) * 0.7).round(),
+          ts: start.add(Duration(minutes: i)).toUtc(),
+          pm25: (14 + 26 * swing).round(),
+          pm10: (38 + 62 * swing).round(),
           people: people,
           dwellMinutes: 18 + people * 4,
         ),
@@ -702,12 +721,22 @@ class ReadingRepository {
 
     await _db.upsertDevice(
       DeviceInfo(
-        deviceId: 'SL-GATE01',
-        siteName: '3공구 자재반입구',
+        deviceId: deviceId,
+        siteName: '3공구 자재반입구 (데모)',
         stationary: true,
-        lastSyncAt: DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+        // 동기화한 적 없는 것으로 둔다. 진짜 거치형이 붙으면 그쪽이
+        // latestStationaryDevice() 에서 이걸 이긴다.
       ),
     );
-    await _db.insertReadings(stationary);
+    await _db.insertReadings(readings);
+
+    // 업로드 큐에서 빼둔다. 이게 없으면 다음 동기화 때 데모 값이 통째로
+    // MongoDB 로 올라간다 — 전에 한 번 그렇게 새어 나갔다.
+    await _db.raw.update(
+      'readings',
+      {'uploaded': 1},
+      where: 'device_id = ?',
+      whereArgs: [deviceId],
+    );
   }
 }

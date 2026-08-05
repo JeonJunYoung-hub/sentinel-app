@@ -32,6 +32,11 @@ Future<void> main() async {
     await repository.seedSampleDataIfEmpty();
   }
 
+  // 거치형은 서버를 붙였을 때도 넣는다 — 펌웨어가 아직 없어서 화면 아래
+  // 구역을 볼 방법이 이것뿐이다. 업로드는 안 되고, 진짜 거치형이 한 대라도
+  // 붙어 있으면 넣지 않는다.
+  await repository.seedStationaryDemoIfNone();
+
   runApp(SentinelApp(repository: repository, api: api));
 }
 

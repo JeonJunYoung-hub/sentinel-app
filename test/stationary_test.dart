@@ -159,18 +159,64 @@ void main() {
       expect(await ReadingRepository(db).loadStationary(), isNull);
     });
 
-    test('예시 데이터에도 거치형이 한 대 들어간다', () async {
-      // 맥/크롬에서 화면을 볼 때 아래 구역이 비어 보이지 않도록.
-      final repository = ReadingRepository(db);
-      await repository.seedSampleDataIfEmpty();
+    group('데모 거치형', () {
+      test('거치형이 없으면 한 대 넣는다', () async {
+        final repository = ReadingRepository(db);
+        await repository.seedStationaryDemoIfNone();
 
-      final snapshot = await repository.loadStationary();
-      expect(snapshot, isNotNull);
-      expect(snapshot!.device.stationary, isTrue);
-      expect(snapshot.peakPeople, greaterThan(0));
-      expect(snapshot.dwell, greaterThan(Duration.zero));
-      // 위 본문은 웨어러블이 계속 맡는다.
-      expect((await db.latestDevice())!.stationary, isFalse);
+        final snapshot = await repository.loadStationary();
+        expect(snapshot, isNotNull);
+        expect(snapshot!.device.stationary, isTrue);
+        expect(snapshot.device.siteName, contains('(데모)'));
+        expect(snapshot.peakPeople, greaterThan(0));
+        expect(snapshot.dwell, greaterThan(Duration.zero));
+      });
+
+      test('서버로 안 올라간다', () async {
+        // 전에 데모 값이 그대로 MongoDB 로 새어 나간 적이 있다.
+        await ReadingRepository(db).seedStationaryDemoIfNone();
+
+        expect(await db.pendingCount(), 0);
+        expect(await db.pendingUploads(), isEmpty);
+      });
+
+      test('진짜 거치형이 있으면 넣지 않는다', () async {
+        await db.upsertDevice(
+          const DeviceInfo(deviceId: 'SL-GATE1', stationary: true),
+        );
+        await ReadingRepository(db).seedStationaryDemoIfNone();
+
+        expect(await db.device('SL-DEMO1'), isNull);
+      });
+
+      test('두 번 켜도 한 대만 남는다', () async {
+        final repository = ReadingRepository(db);
+        await repository.seedStationaryDemoIfNone();
+        await repository.seedStationaryDemoIfNone();
+
+        final devices = await db.devices();
+        expect(devices.where((d) => d.stationary), hasLength(1));
+      });
+
+      test('위쪽 본문은 계속 웨어러블이 맡는다', () async {
+        await db.upsertDevice(const DeviceInfo(deviceId: 'SL-WEAR1'));
+        await ReadingRepository(db).seedStationaryDemoIfNone();
+
+        expect((await db.latestDevice())!.deviceId, 'SL-WEAR1');
+      });
+
+      test('진짜 거치형이 나중에 붙으면 데모를 밀어낸다', () async {
+        await ReadingRepository(db).seedStationaryDemoIfNone();
+        await db.upsertDevice(
+          DeviceInfo(
+            deviceId: 'SL-GATE1',
+            stationary: true,
+            lastSyncAt: DateTime.now().toUtc(),
+          ),
+        );
+
+        expect((await db.latestStationaryDevice())!.deviceId, 'SL-GATE1');
+      });
     });
 
     test('오늘 최대 인원은 지금 인원과 따로 센다', () async {
