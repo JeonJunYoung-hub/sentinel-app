@@ -10,8 +10,9 @@ renders daily / monthly reports backed by MongoDB.
 
 ```mermaid
 flowchart LR
-    subgraph NODE["nRF5340 node"]
-        S["SEN54 · BMV080 · SHT40<br/>I2C, 1 Hz"] --> R["record every 60 s<br/>seq 0,1,2…"]
+    subgraph NODE["nRF5340 nodes"]
+        S["SEN54 · BMV080 · SHT40<br/>I2C, 1 Hz"] --> R["record every 60 s<br/>14 B wearable · 18 B stationary"]
+        X["IWRL6432 radar<br/>people · dwell — stationary only"] -.-> R
         R --> F[("flash ring buffer<br/>24 h")]
     end
 
@@ -86,6 +87,14 @@ reading was taken, so a stale screen doesn't pass for a live one. The monthly
 report rolls hourly buckets into days for the exceedance count, threshold hours
 and alert history.
 
+The screen stacks two sections. **웨어러블** on top is the node a worker is
+carrying — that person's own exposure. **거치형** below it is a fixed unit
+watching one zone, so alongside PM it reports how many people are in that zone
+and how long they stay. Scrolling past the wearable's chart lands on it. If no
+stationary unit has ever synced the section simply isn't there, and if the
+wearable has nothing for the day the stationary section still draws — the two
+are independent, and hiding one behind the other's empty state was a bug.
+
 **블루투스 (Bluetooth)** — scan, pick a node, download.
 Every nearby BLE device is listed, not just ours — filtering by service UUID
 looks identical to "the scan is broken" when the node firmware isn't advertising
@@ -105,11 +114,17 @@ answers with one frame over notifications. Little-endian throughout.
 |---|---|---|
 | Command | 5 | `0x01` + `uint32 firstSeq` — send every record with `seq >= firstSeq` |
 | Header | 16 | `"SNTL"`, version, record size, record count, 8-byte device ID |
-| Record | 14 × N | `seq` u32, `ts` u32, `pm25` u16, `pm10` u16, `flags` u8, `battery` u8 |
+| Record | R × N | `seq` u32, `ts` u32, `pm25` u16, `pm10` u16, `flags` u8, `battery` u8 — plus `people` u16, `dwell` u16 when `R = 18` |
 | Tail | 2 | CRC-16/CCITT-FALSE over everything before it |
 
 `firstSeq` is **inclusive**. The app sends `lastSeq + 1`, and an app with nothing
 stored sends `0` — treating it as exclusive would silently drop record 0 forever.
+
+**The record size is what tells the two node kinds apart.** A wearable sends
+14-byte records; a stationary unit has an mmWave radar next to its SEN54 and
+sends 18, the extra four bytes being how many people are in the zone and how
+long they have stayed on average. There is no device-kind field in the header —
+only a stationary unit *can* report occupancy, so the length already says it.
 
 Parser, CRC and tests: [`lib/data/packet.dart`](lib/data/packet.dart),
 [`test/packet_test.dart`](test/packet_test.dart).
@@ -156,7 +171,7 @@ No key is compiled into the source — `lib/config.dart` reads both from the
 environment.
 
 ```bash
-flutter test        # 56 tests
+flutter test        # 68 tests
 flutter analyze
 ```
 

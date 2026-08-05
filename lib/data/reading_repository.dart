@@ -156,6 +156,35 @@ class DashboardData {
   }
 }
 
+/// 거치형 기기 한 대의 하루치. 계측 화면 아래 구역이 이걸 그린다.
+///
+/// 웨어러블은 작업자를 따라다니므로 '이 사람이 마신 공기' 를 재고, 거치형은
+/// 한 구역에 붙박여 있으므로 '그 구역의 공기 + 그 안에 몇 명이 얼마나
+/// 있었는지' 를 함께 잰다. 그래서 화면도 둘로 나뉜다.
+class StationarySnapshot {
+  const StationarySnapshot({
+    required this.device,
+    required this.latest,
+    required this.peakPeople,
+    required this.maxPm10,
+    required this.buckets,
+  });
+
+  final DeviceInfo device;
+  final Reading latest;
+
+  /// 오늘 동시에 가장 많았던 인원.
+  final int peakPeople;
+  final int maxPm10;
+  final List<HourBucket> buckets;
+
+  /// 지금 구역 안 인원. 레이더가 아직 값을 안 준 레코드면 0.
+  int get people => latest.people ?? 0;
+
+  /// 지금 구역의 평균 체류 시간.
+  Duration get dwell => Duration(minutes: latest.dwellMinutes ?? 0);
+}
+
 class ReadingRepository {
   ReadingRepository(this._db, {ApiClient? api}) : _api = api;
 
@@ -237,6 +266,50 @@ class ReadingRepository {
     }
     flush();
     return events.reversed.toList();
+  }
+
+  /// 거치형 기기의 하루치. 등록된 거치형 기기가 없으면 null.
+  ///
+  /// ponytail: 서버 요약에 인원/체류가 아직 없어 SQLite 만 읽는다. 프레임은
+  ///           어차피 SQLite 에 먼저 떨어지므로 값은 최신이고, 서버 집계가
+  ///           필요해지면 /v1/devices/{id}/summary 에 필드를 늘리면 된다.
+  Future<StationarySnapshot?> loadStationary({DateTime? day}) async {
+    final device = await _db.latestStationaryDevice();
+    if (device == null) return null;
+
+    final base = day ?? DateTime.now();
+    final from = DateTime(base.year, base.month, base.day);
+    final to = from.add(const Duration(days: 1));
+
+    final latestRows = await _db.raw.query(
+      'readings',
+      where: 'device_id = ?',
+      whereArgs: [device.deviceId],
+      orderBy: 'ts DESC',
+      limit: 1,
+    );
+    if (latestRows.isEmpty) return null;
+
+    final today = await _db.raw.rawQuery(
+      '''
+      SELECT MAX(people) AS peak_people, MAX(pm10) AS max_pm10
+      FROM readings
+      WHERE device_id = ? AND ts >= ? AND ts < ?
+      ''',
+      [
+        device.deviceId,
+        from.millisecondsSinceEpoch ~/ 1000,
+        to.millisecondsSinceEpoch ~/ 1000,
+      ],
+    );
+
+    return StationarySnapshot(
+      device: device,
+      latest: Reading.fromRow(latestRows.first),
+      peakPeople: (today.first['peak_people'] as int?) ?? 0,
+      maxPm10: (today.first['max_pm10'] as int?) ?? 0,
+      buckets: await _localHourly(device.deviceId, from, to),
+    );
   }
 
   /// 한 달치 리포트. 시간 버킷을 받아 앱에서 일 단위로 다시 묶는다.
@@ -605,5 +678,36 @@ class ReadingRepository {
       ),
     );
     await _db.insertReadings(readings);
+
+    // 거치형 한 대. 오늘치만 넣는다 — 아래 구역이 그려지는지 보는 용도라
+    // 21일치까지 만들 이유가 없다.
+    final stationary = <Reading>[];
+    for (var i = 0; i < 12 * 60; i++) {
+      final hour = 7 + i / 60.0;
+      // 점심(12~13시)에 사람이 빠지는 현장 패턴. 난수를 안 쓰는 이유는 위와 같다.
+      final lunch = hour >= 12 && hour < 13;
+      final people = lunch ? 2 : (4 + (i ~/ 90) % 5);
+      stationary.add(
+        Reading(
+          deviceId: 'SL-GATE01',
+          seq: i,
+          ts: today.add(Duration(minutes: i)).toUtc(),
+          pm25: (interpolate(pm25Anchors, hour) * 0.7).round(),
+          pm10: (interpolate(pm10Anchors, hour) * 0.7).round(),
+          people: people,
+          dwellMinutes: 18 + people * 4,
+        ),
+      );
+    }
+
+    await _db.upsertDevice(
+      DeviceInfo(
+        deviceId: 'SL-GATE01',
+        siteName: '3공구 자재반입구',
+        stationary: true,
+        lastSyncAt: DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+      ),
+    );
+    await _db.insertReadings(stationary);
   }
 }

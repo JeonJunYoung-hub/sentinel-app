@@ -15,14 +15,14 @@ import 'models.dart';
 /// off size  field
 ///   0    4  magic        'SNTL'
 ///   4    1  version      = 1
-///   5    1  recordSize   = 14
+///   5    1  recordSize   = 14 (웨어러블) | 18 (거치형)
 ///   6    2  recordCount  uint16
 ///   8    8  deviceId     ASCII, 0x00 패딩
-///  16  14*N records
+///  16   R*N records
 ///  end   2  crc16-ccitt  (0..end 구간)
 /// ```
 ///
-/// 레코드 14바이트:
+/// 레코드 14바이트 — 웨어러블 노드:
 /// ```
 ///   0    4  seq    uint32
 ///   4    4  ts     uint32  unix seconds (UTC)
@@ -31,27 +31,48 @@ import 'models.dart';
 ///  12    1  flags  uint8   NodeFlags
 ///  13    1  batt   uint8   %
 /// ```
+///
+/// 레코드 18바이트 — 거치형 기기. 위 14바이트 뒤에 재실 정보가 붙는다:
+/// ```
+///  14    2  people uint16  구역 내 인원 수
+///  16    2  dwell  uint16  평균 체류 시간 (분)
+/// ```
+///
+/// **거치형 판정은 recordSize 하나로 한다.** 재실 정보를 보낼 수 있는 노드는
+/// 레이더가 달린 거치형뿐이라 헤더에 종류 필드를 따로 두지 않았다.
 class SentinelPacket {
   static const magic = 0x4C544E53; // 'SNTL' little-endian
   static const headerSize = 16;
   static const recordSize = 14;
+
+  /// 거치형 레코드 = 14바이트 + people(2) + dwell(2).
+  static const stationaryRecordSize = 18;
   static const crcSize = 2;
   static const supportedVersion = 1;
 
-  const SentinelPacket({required this.deviceId, required this.readings});
+  const SentinelPacket({
+    required this.deviceId,
+    required this.readings,
+    this.stationary = false,
+  });
 
   final String deviceId;
   final List<Reading> readings;
 
+  /// 재실 정보를 실은 프레임 — 거치형 기기다.
+  final bool stationary;
+
   /// 헤더만 보고 전체 프레임 길이를 계산한다.
   /// BLE 수신 중 "몇 바이트 더 받아야 하는지" 판단하는 데 쓴다.
-  /// 헤더가 아직 다 안 왔거나 매직이 다르면 null.
+  /// 헤더가 아직 다 안 왔거나 매직·레코드 크기가 이상하면 null.
   static int? expectedLength(List<int> bytes) {
     if (bytes.length < headerSize) return null;
     final view = ByteData.sublistView(Uint8List.fromList(bytes));
     if (view.getUint32(0, Endian.little) != magic) return null;
+    final size = view.getUint8(5);
+    if (size != recordSize && size != stationaryRecordSize) return null;
     final count = view.getUint16(6, Endian.little);
-    return headerSize + count * recordSize + crcSize;
+    return headerSize + count * size + crcSize;
   }
 
   /// 매직이 맞는지만 빠르게 확인 (NFC 페이로드가 프레임인지 핸드셰이크인지 구분용).
@@ -62,7 +83,7 @@ class SentinelPacket {
   static SentinelPacket parse(List<int> bytes, {DateTime? now}) {
     final expected = expectedLength(bytes);
     if (expected == null) {
-      throw const PacketException('SNTL 프레임이 아닙니다 (매직 불일치)');
+      throw const PacketException('SNTL 프레임이 아닙니다 (매직/레코드 크기 불일치)');
     }
     if (bytes.length < expected) {
       throw PacketException(
@@ -77,10 +98,8 @@ class SentinelPacket {
     if (version != supportedVersion) {
       throw PacketException('지원하지 않는 프레임 버전: $version');
     }
-    final declaredRecordSize = view.getUint8(5);
-    if (declaredRecordSize != recordSize) {
-      throw PacketException('레코드 크기 불일치: $declaredRecordSize');
-    }
+    final size = view.getUint8(5);
+    final stationary = size == stationaryRecordSize;
 
     final crcGiven = view.getUint16(expected - crcSize, Endian.little);
     final crcCalc = crc16(data.sublist(0, expected - crcSize));
@@ -108,7 +127,7 @@ class SentinelPacket {
     //           펌웨어가 '전송 시점의 현재 카운터'를 함께 보내야 한다.
     var anchor = 0;
     for (var i = 0; i < count; i++) {
-      final o = headerSize + i * recordSize;
+      final o = headerSize + i * size;
       if (view.getUint8(o + 12) & NodeFlags.rtcUnset != 0) {
         final counter = view.getUint32(o + 4, Endian.little);
         if (counter > anchor) anchor = counter;
@@ -118,7 +137,7 @@ class SentinelPacket {
     final readings = <Reading>[];
 
     for (var i = 0; i < count; i++) {
-      final o = headerSize + i * recordSize;
+      final o = headerSize + i * size;
       final raw = view.getUint32(o + 4, Endian.little);
       final flags = view.getUint8(o + 12);
       final derived = flags & NodeFlags.rtcUnset != 0;
@@ -146,35 +165,54 @@ class SentinelPacket {
           flags: flags,
           quality: quality,
           battery: view.getUint8(o + 13),
+          people: stationary ? view.getUint16(o + 14, Endian.little) : null,
+          dwellMinutes:
+              stationary ? view.getUint16(o + 16, Endian.little) : null,
         ),
       );
     }
 
-    return SentinelPacket(deviceId: deviceId, readings: readings);
+    return SentinelPacket(
+      deviceId: deviceId,
+      readings: readings,
+      stationary: stationary,
+    );
   }
 
   /// 테스트·데모용 인코더. 실제 앱 경로에서는 쓰지 않는다.
-  static Uint8List encode(String deviceId, List<Reading> readings) {
-    final total = headerSize + readings.length * recordSize + crcSize;
+  ///
+  /// [stationary] 면 18바이트 레코드로 쓴다 — Reading 의 people/dwellMinutes 가
+  /// 실린다.
+  static Uint8List encode(
+    String deviceId,
+    List<Reading> readings, {
+    bool stationary = false,
+  }) {
+    final size = stationary ? stationaryRecordSize : recordSize;
+    final total = headerSize + readings.length * size + crcSize;
     final data = Uint8List(total);
     final view = ByteData.sublistView(data);
 
     view.setUint32(0, magic, Endian.little);
     view.setUint8(4, supportedVersion);
-    view.setUint8(5, recordSize);
+    view.setUint8(5, size);
     view.setUint16(6, readings.length, Endian.little);
     final id = ascii.encode(deviceId.padRight(8, '\x00')).sublist(0, 8);
     data.setRange(8, 16, id);
 
     for (var i = 0; i < readings.length; i++) {
       final r = readings[i];
-      final o = headerSize + i * recordSize;
+      final o = headerSize + i * size;
       view.setUint32(o, r.seq, Endian.little);
       view.setUint32(o + 4, r.ts.millisecondsSinceEpoch ~/ 1000, Endian.little);
       view.setUint16(o + 8, r.pm25, Endian.little);
       view.setUint16(o + 10, r.pm10, Endian.little);
       view.setUint8(o + 12, r.flags);
       view.setUint8(o + 13, r.battery ?? 100);
+      if (stationary) {
+        view.setUint16(o + 14, r.people ?? 0, Endian.little);
+        view.setUint16(o + 16, r.dwellMinutes ?? 0, Endian.little);
+      }
     }
 
     view.setUint16(

@@ -59,7 +59,31 @@ void main() {
     );
   }
 
-  Future<void> pump(WidgetTester tester, DashboardData data) async {
+  StationarySnapshot stationaryData() => StationarySnapshot(
+    device: const DeviceInfo(
+      deviceId: 'SL-GATE01',
+      siteName: '3공구 자재반입구',
+      stationary: true,
+    ),
+    latest: Reading(
+      deviceId: 'SL-GATE01',
+      seq: 719,
+      ts: DateTime.now().toUtc(),
+      pm25: 18,
+      pm10: 47,
+      people: 6,
+      dwellMinutes: 42,
+    ),
+    peakPeople: 11,
+    maxPm10: 133,
+    buckets: const [],
+  );
+
+  Future<void> pump(
+    WidgetTester tester,
+    DashboardData data, {
+    StationarySnapshot? stationary,
+  }) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
@@ -68,7 +92,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: buildSentinelTheme(),
-        home: Scaffold(body: MeasurementCard(data: data)),
+        home: Scaffold(
+          body: MeasurementCard(data: data, stationary: stationary),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -134,5 +160,54 @@ void main() {
 
     expect(find.text('보통'), findsOneWidget);
     expect(find.text('나쁨'), findsOneWidget);
+  });
+
+  testWidgets('거치형 기기가 없으면 아래 구역이 안 생긴다', (tester) async {
+    await pump(tester, build());
+
+    expect(find.text('거치형 기기'), findsNothing);
+    expect(find.text('웨어러블'), findsOneWidget);
+  });
+
+  testWidgets('거치형 구역을 웨어러블 아래에 이어 붙인다', (tester) async {
+    await pump(tester, build(), stationary: stationaryData());
+
+    // 이어 붙이는 구역이라 스크롤해야 나온다.
+    await tester.scrollUntilVisible(find.text('거치형 기기'), 300);
+    await tester.pumpAndSettle();
+
+    // 차트 축 눈금에도 같은 숫자가 뜨므로 구역 안으로 좁혀서 본다.
+    Finder inSection(String text) => find.descendant(
+      of: find.byType(StationarySection),
+      matching: find.text(text),
+    );
+
+    expect(find.text('3공구 자재반입구'), findsOneWidget);
+    expect(find.text('현재 인원'), findsOneWidget);
+    expect(inSection('6'), findsOneWidget);
+    expect(find.text('평균 체류'), findsOneWidget);
+    expect(find.text('42분'), findsOneWidget);
+    expect(find.text('오늘 최대 인원'), findsOneWidget);
+    expect(inSection('11'), findsOneWidget);
+  });
+
+  testWidgets('웨어러블 데이터가 없어도 거치형은 보인다', (tester) async {
+    // 작업자가 아직 노드를 안 붙였어도 현장 거치형은 이미 재고 있다.
+    // 예전엔 화면 전체가 '데이터 없음' 이라 아래가 통째로 가려졌다.
+    final empty = DashboardData(
+      device: const DeviceInfo(deviceId: 'SL-A3F92C'),
+      latest: null,
+      todayMaxPm10: 0,
+      exceedDuration: Duration.zero,
+      buckets: const [],
+      alerts: const [],
+      alertLevel: AirAlertLevel.none,
+    );
+
+    await pump(tester, empty, stationary: stationaryData());
+
+    expect(find.textContaining('아직 받은 측정 데이터가 없습니다'), findsNothing);
+    expect(find.text('거치형 기기'), findsOneWidget);
+    expect(find.text('현재 인원'), findsOneWidget);
   });
 }

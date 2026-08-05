@@ -59,6 +59,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   late Future<DashboardData> _daily;
   late Future<MonthlyReport> _monthly;
 
+  /// 화면 아래 거치형 구역. 등록된 거치형 기기가 없으면 null 로 온다.
+  late Future<StationarySnapshot?> _stationary;
+
   static DateTime _todayStart() {
     final now = DateTime.now();
     return DateTime(now.year, now.month, now.day);
@@ -130,6 +133,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _daily = _activeDeviceId().then(
       (id) => widget.repository.loadDashboard(id, day: isToday ? null : _day),
     );
+    // 거치형은 기기 선택과 무관하다 — 위에서 어떤 웨어러블을 보든 아래
+    // 구역은 같은 구역을 계속 보여준다. 날짜만 따라간다.
+    _stationary = widget.repository.loadStationary(day: isToday ? null : _day);
   }
 
   void _loadMonthly() {
@@ -228,19 +234,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
         }
 
         final data = snapshot.data!;
-        if (data.isEmpty) {
-          return _Message(
-            icon: Icons.sensors_off,
-            text: _range == DashboardRange.today
-                ? '아직 받은 측정 데이터가 없습니다.\n'
-                      '아래 [블루투스] 탭에서 노드를 검색해 연결하세요.'
-                : '이 날에 수집된 데이터가 없습니다.',
-          );
-        }
+        final emptyText = _range == DashboardRange.today
+            ? '아직 받은 측정 데이터가 없습니다.\n'
+                  '아래 [블루투스] 탭에서 노드를 검색해 연결하세요.'
+            : '이 날에 수집된 데이터가 없습니다.';
 
-        return RefreshIndicator(
-          onRefresh: () async => _reload(),
-          child: MeasurementCard(data: data),
+        return FutureBuilder<StationarySnapshot?>(
+          future: _stationary,
+          builder: (context, stationary) {
+            // 웨어러블도 거치형도 없으면 화면 전체를 안내로 채운다.
+            if (data.isEmpty && stationary.data == null) {
+              return _Message(icon: Icons.sensors_off, text: emptyText);
+            }
+            return RefreshIndicator(
+              onRefresh: () async => _reload(),
+              child: MeasurementCard(
+                data: data,
+                stationary: stationary.data,
+                emptyText: emptyText,
+              ),
+            );
+          },
         );
       },
     );
@@ -413,7 +427,9 @@ class _DevicePicker extends StatelessWidget {
 
                 return ListTile(
                   leading: Icon(
-                    Icons.sensors,
+                    d.stationary
+                        ? Icons.storefront_outlined
+                        : Icons.watch_outlined,
                     size: 20,
                     color: isSelected
                         ? SentinelColors.pm25
@@ -550,13 +566,25 @@ class _PeriodStepper extends StatelessWidget {
 ///
 /// 데이터만 주면 그려지므로 위젯 테스트로 검증한다.
 class MeasurementCard extends StatelessWidget {
-  const MeasurementCard({super.key, required this.data});
+  const MeasurementCard({
+    super.key,
+    required this.data,
+    this.stationary,
+    this.emptyText,
+  });
 
   final DashboardData data;
 
+  /// 화면 아래로 이어 붙는 거치형 구역. null 이면 거치형 기기가 없다.
+  final StationarySnapshot? stationary;
+
+  /// 웨어러블 쪽에 데이터가 없을 때 그 자리에 넣을 안내 문구.
+  final String? emptyText;
+
   @override
   Widget build(BuildContext context) {
-    final latest = data.latest!;
+    final latest = data.latest;
+    final below = stationary;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -574,24 +602,40 @@ class MeasurementCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _Header(data: data),
-                  const Divider(),
-                  _Hero(latest: latest, source: data.source),
-                  const Divider(),
-                  _SecondaryStats(data: data),
-                  const Divider(),
-                  Container(
-                    color: SentinelColors.surface,
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-                    child: TrendChart(
-                      buckets: data.buckets,
-                      height: chartHeight,
-                    ),
+                  const _SectionLabel(
+                    icon: Icons.watch_outlined,
+                    text: '웨어러블',
                   ),
-                  if (data.alerts.isNotEmpty) ...[
+                  if (latest == null)
+                    _InlineMessage(
+                      icon: Icons.sensors_off,
+                      text: emptyText ?? '이 기간에 수집된 데이터가 없습니다.',
+                    )
+                  else ...[
+                    _Header(data: data),
                     const Divider(),
-                    _Alerts(alerts: data.alerts),
+                    _Hero(latest: latest, source: data.source),
+                    const Divider(),
+                    _SecondaryStats(data: data),
+                    const Divider(),
+                    Container(
+                      color: SentinelColors.surface,
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+                      child: TrendChart(
+                        buckets: data.buckets,
+                        height: chartHeight,
+                      ),
+                    ),
+                    if (data.alerts.isNotEmpty) ...[
+                      const Divider(),
+                      _Alerts(alerts: data.alerts),
+                    ],
                   ],
+                  if (below != null)
+                    StationarySection(
+                      snapshot: below,
+                      chartHeight: chartHeight,
+                    ),
                   SizedBox(height: 16 + MediaQuery.paddingOf(context).bottom),
                 ],
               ),
@@ -599,6 +643,216 @@ class MeasurementCard extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// 구역 머리표. 웨어러블/거치형이 한 화면에 이어 붙어서, 스크롤하다 보면
+/// 지금 보는 숫자가 누구 것인지 헷갈린다 — 그걸 막는 줄이다.
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel({required this.icon, required this.text, this.trailing});
+
+  final IconData icon;
+  final String text;
+  final String? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: SentinelColors.page,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: SentinelColors.textSecondary),
+          const SizedBox(width: 7),
+          Text(
+            text,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+              color: SentinelColors.textSecondary,
+            ),
+          ),
+          if (trailing != null) ...[
+            const Spacer(),
+            Flexible(
+              child: Text(
+                trailing!,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: SentinelColors.textMuted,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 거치형 기기 구역. 웨어러블과 같은 순서로 읽히도록 값 → 누적 → 추이로 둔다.
+///
+/// 웨어러블에 없는 건 인원·체류시간이다. 거치형은 한 자리에 붙박여 있어
+/// 레이더로 그 구역에 몇 명이 얼마나 머물렀는지까지 잰다.
+class StationarySection extends StatelessWidget {
+  const StationarySection({
+    super.key,
+    required this.snapshot,
+    this.chartHeight = 220,
+  });
+
+  final StationarySnapshot snapshot;
+  final double chartHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final latest = snapshot.latest;
+    final dwell = snapshot.dwell;
+    final dwellLabel = dwell.inHours > 0
+        ? '${dwell.inHours}시간 ${dwell.inMinutes % 60}분'
+        : '${dwell.inMinutes}분';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SectionLabel(
+          icon: Icons.storefront_outlined,
+          text: '거치형 기기',
+          trailing: snapshot.device.siteName ?? snapshot.device.deviceId,
+        ),
+        Container(
+          color: SentinelColors.surface,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+          child: Row(
+            children: [
+              Expanded(
+                child: _Stat(
+                  label: '현재 인원',
+                  value: '${snapshot.people}',
+                  unit: '명',
+                  emphasize: false,
+                ),
+              ),
+              Container(width: 1, height: 34, color: SentinelColors.border),
+              Expanded(
+                child: _Stat(
+                  label: '평균 체류',
+                  value: dwellLabel,
+                  unit: '',
+                  emphasize: false,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Container(
+          color: SentinelColors.surface,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Row(
+            children: [
+              Expanded(
+                child: _Stat(
+                  label: 'PM2.5',
+                  value: '${latest.pm25}',
+                  unit: 'µg/m³',
+                  emphasize:
+                      AirKorea.gradePm25(latest.pm25).index >=
+                      AirGrade.bad.index,
+                ),
+              ),
+              Container(width: 1, height: 34, color: SentinelColors.border),
+              Expanded(
+                child: _Stat(
+                  label: 'PM10',
+                  value: '${latest.pm10}',
+                  unit: 'µg/m³',
+                  emphasize:
+                      AirKorea.gradePm10(latest.pm10).index >=
+                      AirGrade.bad.index,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Container(
+          color: SentinelColors.surface,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Row(
+            children: [
+              Expanded(
+                child: _Stat(
+                  label: '오늘 최대 인원',
+                  value: '${snapshot.peakPeople}',
+                  unit: '명',
+                  emphasize: false,
+                ),
+              ),
+              Container(width: 1, height: 34, color: SentinelColors.border),
+              Expanded(
+                child: _Stat(
+                  label: '오늘 최고 PM10',
+                  value: '${snapshot.maxPm10}',
+                  unit: 'µg/m³',
+                  emphasize: snapshot.maxPm10 >= AirKorea.pm10Watch,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Container(
+          color: SentinelColors.surface,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          child: TrendChart(
+            buckets: snapshot.buckets,
+            height: chartHeight * 0.8,
+          ),
+        ),
+        const Divider(),
+        Container(
+          color: SentinelColors.surface,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+          // 거치형은 SQLite 로만 그린다 — 서버 요약에 인원/체류가 아직 없다.
+          child: _MeasuredAt(at: latest.ts, source: DashboardSource.local),
+        ),
+      ],
+    );
+  }
+}
+
+/// 스크롤 안에 끼워 넣는 안내. 화면 전체를 잡아먹는 [_Message] 와 달리
+/// 아래에 거치형 구역이 이어질 자리를 남긴다.
+class _InlineMessage extends StatelessWidget {
+  const _InlineMessage({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: SentinelColors.surface,
+      padding: const EdgeInsets.fromLTRB(24, 28, 24, 28),
+      child: Column(
+        children: [
+          Icon(icon, size: 30, color: SentinelColors.textMuted),
+          const SizedBox(height: 12),
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 13,
+              color: SentinelColors.textSecondary,
+              height: 1.5,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

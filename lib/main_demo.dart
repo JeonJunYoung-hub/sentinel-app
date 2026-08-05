@@ -55,6 +55,38 @@ DashboardData _demoData() {
   );
 }
 
+StationarySnapshot _demoStationary() {
+  final today = DateTime(2026, 8, 3);
+  return StationarySnapshot(
+    device: const DeviceInfo(
+      deviceId: 'SL-GATE01',
+      siteName: '3공구 자재반입구',
+      stationary: true,
+    ),
+    latest: Reading(
+      deviceId: 'SL-GATE01',
+      seq: 719,
+      ts: today.add(const Duration(hours: 18, minutes: 59)).toUtc(),
+      pm25: 18,
+      pm10: 47,
+      people: 6,
+      dwellMinutes: 42,
+    ),
+    peakPeople: 11,
+    maxPm10: 133,
+    buckets: [
+      for (final e in _hourly.entries)
+        HourBucket(
+          hour: today.add(Duration(hours: e.key)),
+          avgPm25: e.value.$1 * 0.7,
+          maxPm25: (e.value.$1 * 0.7).round(),
+          avgPm10: e.value.$2 * 0.7,
+          maxPm10: (e.value.$2 * 0.7).round(),
+        ),
+    ],
+  );
+}
+
 void main() => runApp(const DemoApp());
 
 class DemoApp extends StatelessWidget {
@@ -91,7 +123,10 @@ class _DemoShellState extends State<_DemoShell> {
             title: '계측',
             // 계측 화면은 스스로 스크롤하는 전체화면 레이아웃이다.
             fill: true,
-            child: MeasurementCard(data: _demoData()),
+            child: MeasurementCard(
+              data: _demoData(),
+              stationary: _demoStationary(),
+            ),
           ),
           const _BleDemoPage(),
         ],

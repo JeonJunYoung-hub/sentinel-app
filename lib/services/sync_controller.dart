@@ -218,9 +218,16 @@ class SyncController extends ChangeNotifier {
     final packet = SentinelPacket.parse(bytes);
     _deviceId = packet.deviceId;
 
+    // 프레임이 재실 정보를 실었으면 거치형이다. 기기가 이미 등록돼 있어도
+    // 그 표시만은 갱신한다 — 안 그러면 처음 한 번 웨어러블로 잡힌 기기가
+    // 계속 웨어러블로 남아 아래 거치형 구역에 영영 안 뜬다.
     final existing = await _db.device(packet.deviceId);
-    if (existing == null) {
-      await _db.upsertDevice(DeviceInfo(deviceId: packet.deviceId));
+    if (existing == null || existing.stationary != packet.stationary) {
+      await _db.upsertDevice(
+        (existing ?? DeviceInfo(deviceId: packet.deviceId)).copyWith(
+          stationary: packet.stationary,
+        ),
+      );
     }
     _result = await _db.insertReadings(packet.readings);
     await _db.touchLastSync(packet.deviceId, DateTime.now().toUtc());

@@ -43,6 +43,8 @@ class Reading {
     this.flags = 0,
     this.quality = const [],
     this.battery,
+    this.people,
+    this.dwellMinutes,
   });
 
   final String deviceId;
@@ -56,6 +58,16 @@ class Reading {
   final List<String> quality;
   final int? battery;
 
+  /// 거치형 기기만 채운다 — 구역 안 인원 수 (mmWave 레이더).
+  /// 웨어러블 노드는 레이더가 없어 null 이다.
+  final int? people;
+
+  /// 거치형 기기만 채운다 — 그 구역 평균 체류 시간 (분).
+  final int? dwellMinutes;
+
+  /// 재실 정보를 실어 보내는 레코드인지. 거치형 기기 판정에 쓴다.
+  bool get hasOccupancy => people != null || dwellMinutes != null;
+
   Map<String, Object?> toRow() => {
     'device_id': deviceId,
     'seq': seq,
@@ -65,6 +77,8 @@ class Reading {
     'flags': flags,
     'quality': quality.join(','),
     'battery': battery,
+    'people': people,
+    'dwell_minutes': dwellMinutes,
   };
 
   static Reading fromRow(Map<String, Object?> row) => Reading(
@@ -82,6 +96,8 @@ class Reading {
         .where((e) => e.isNotEmpty)
         .toList(),
     battery: row['battery'] as int?,
+    people: row['people'] as int?,
+    dwellMinutes: row['dwell_minutes'] as int?,
   );
 }
 
@@ -91,6 +107,7 @@ class DeviceInfo {
     this.siteName,
     this.bleId,
     this.lastSyncAt,
+    this.stationary = false,
   });
 
   final String deviceId;
@@ -102,6 +119,18 @@ class DeviceInfo {
   final String? bleId;
   final DateTime? lastSyncAt;
 
+  /// 거치형(고정 설치) 기기인지. false 면 작업자가 착용하는 웨어러블이다.
+  /// 동기화할 때 프레임이 재실 정보를 싣고 있으면 자동으로 켜진다.
+  final bool stationary;
+
+  DeviceInfo copyWith({bool? stationary}) => DeviceInfo(
+    deviceId: deviceId,
+    siteName: siteName,
+    bleId: bleId,
+    lastSyncAt: lastSyncAt,
+    stationary: stationary ?? this.stationary,
+  );
+
   Map<String, Object?> toRow() => {
     'device_id': deviceId,
     'site_name': siteName,
@@ -109,6 +138,7 @@ class DeviceInfo {
     'last_sync_at': lastSyncAt == null
         ? null
         : lastSyncAt!.millisecondsSinceEpoch ~/ 1000,
+    'stationary': stationary ? 1 : 0,
   };
 
   static DeviceInfo fromRow(Map<String, Object?> row) => DeviceInfo(
@@ -121,5 +151,6 @@ class DeviceInfo {
             (row['last_sync_at']! as int) * 1000,
             isUtc: true,
           ),
+    stationary: ((row['stationary'] as int?) ?? 0) != 0,
   );
 }
