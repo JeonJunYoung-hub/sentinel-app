@@ -1,10 +1,20 @@
 # sentinel_app — Air Quality Field App
 
+> **Sentinel Labs** — the field app of a construction-site dust monitoring
+> system, built under the **Startup for All (모두의 창업)** startup program.
+
 Flutter app for a construction-site dust monitoring system. It pulls binary
 measurement frames off an nRF5340 sensor node over BLE, stores them locally, and
 renders daily / monthly reports backed by MongoDB.
 
-<img src="docs/img/dashboard-today.jpeg" width="300" alt="Measurement screen showing live PM2.5 and PM10 from a node">
+<p align="center">
+  <img src="docs/img/measurements-today.jpeg" width="215" alt="Measurement screen showing live PM2.5 and PM10 with an hourly chart and exceedance hours">
+  <img src="docs/img/bluetooth-scan.jpeg" width="215" alt="Bluetooth scan listing every nearby device with the Sentinel node badged">
+  <img src="docs/img/bluetooth-connecting.jpeg" width="215" alt="Connecting to the selected node over BLE">
+  <img src="docs/img/sync-complete.jpeg" width="215" alt="Sync complete — new and duplicate record counts, and server upload status">
+</p>
+
+<p align="center"><sub>Measurements · scan · connect · sync — one full download, left to right.</sub></p>
 
 ## Data flow
 
@@ -195,5 +205,5 @@ status card offers to open Settings instead.
 
 | Repo | What it is |
 |---|---|
-| [JeonJunYoung-hub/nRF5340_Wearable](https://github.com/JeonJunYoung-hub/nRF5340_Wearable) | Node firmware — SEN54 / BMV080 / SHT40 over I2C |
+| [JeonJunYoung-hub/Sentinel-Labs-nRF5340-Wearable](https://github.com/JeonJunYoung-hub/Sentinel-Labs-nRF5340-Wearable) | Node firmware — SEN54 / BMV080 / SHT40 over I2C |
 | [se-jung1/sentinel-api](https://github.com/se-jung1/sentinel-api) | FastAPI + MongoDB on Cloud Run |
