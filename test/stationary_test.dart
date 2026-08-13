@@ -49,16 +49,18 @@ void main() {
   );
 
   group('프레임', () {
-    test('18바이트 레코드면 인원·체류가 실려 온다', () {
+    test('24바이트 v3 레코드면 인원·체류가 실려 온다', () {
       final frame = SentinelPacket.encode(
         'SL-GATE1',
         [recordAt(0, people: 7, dwell: 46), recordAt(1, people: 3, dwell: 22)],
         stationary: true,
       );
 
-      // 헤더의 recordSize 자리가 18 이어야 한다 — 펌웨어와 맞추는 바이트다.
-      expect(frame[5], 18);
-      expect(frame.length, 16 + 2 * 18 + 2);
+      // 헤더의 version·recordSize 가 펌웨어(src/frame.h)와 맞아야 한다.
+      // 18바이트 형식은 실제 펌웨어가 낸 적이 없는 추정 스펙이었고 v3 로 대체됐다.
+      expect(frame[4], 3);
+      expect(frame[5], 24);
+      expect(frame.length, 16 + 2 * 24 + 2);
 
       final packet = SentinelPacket.parse(frame, now: base);
       expect(packet.stationary, isTrue);

@@ -18,6 +18,10 @@ class NodeFlags {
   /// 여러 노드의 people 을 사람 수로 더하면 안 된다.
   static const noTracker = 0x20;
 
+  /// SEN5x 무응답, 또는 상태 레지스터가 팬/레이저 고장을 알림.
+  /// 레이더의 [sensorFault] 와 분리돼 있다 — 한 노드에 센서가 둘이고 따로 죽는다.
+  static const aqFault = 0x40;
+
   static List<String> describe(int flags) => [
     if (flags & sensorFault != 0) 'sensor_fault',
     if (flags & lowBattery != 0) 'low_battery',
@@ -25,6 +29,7 @@ class NodeFlags {
     if (flags & calibrating != 0) 'calibrating',
     if (flags & thresholdExceeded != 0) 'threshold_exceeded',
     if (flags & noTracker != 0) 'no_tracker',
+    if (flags & aqFault != 0) 'aq_fault',
   ];
 }
 
@@ -56,7 +61,11 @@ class Reading {
     this.quality = const [],
     this.battery,
     this.people,
+    this.occSeconds,
     this.dwellMinutes,
+    this.tempC,
+    this.rh,
+    this.voc,
   });
 
   final String deviceId;
@@ -77,6 +86,18 @@ class Reading {
   /// 거치형 기기만 채운다 — 그 구역 평균 체류 시간 (분).
   final int? dwellMinutes;
 
+  /// 거치형 기기만 채운다 — 그 창(기본 30초) 중 점유였던 초.
+  /// 재실 '여부'가 아니라 '비율'을 볼 때 쓴다.
+  final int? occSeconds;
+
+  /// SEN5x 가 달린 노드만 채운다. null 은 "센서가 그 값을 안 줬다" 이고
+  /// 0 과 다르다 — SEN50 에는 온습도 센서가 아예 없다.
+  final double? tempC;
+  final double? rh;
+
+  /// VOC 지수 (SEN54/55만). 절대 농도가 아니라 100 기준 상대 지수다.
+  final double? voc;
+
   /// 재실 정보를 실어 보내는 레코드인지. 거치형 기기 판정에 쓴다.
   bool get hasOccupancy => people != null || dwellMinutes != null;
 
@@ -90,7 +111,11 @@ class Reading {
     'quality': quality.join(','),
     'battery': battery,
     'people': people,
+    'occ_s': occSeconds,
     'dwell_minutes': dwellMinutes,
+    'temp_c': tempC,
+    'rh': rh,
+    'voc': voc,
   };
 
   static Reading fromRow(Map<String, Object?> row) => Reading(
@@ -109,7 +134,11 @@ class Reading {
         .toList(),
     battery: row['battery'] as int?,
     people: row['people'] as int?,
+    occSeconds: row['occ_s'] as int?,
     dwellMinutes: row['dwell_minutes'] as int?,
+    tempC: (row['temp_c'] as num?)?.toDouble(),
+    rh: (row['rh'] as num?)?.toDouble(),
+    voc: (row['voc'] as num?)?.toDouble(),
   );
 }
 

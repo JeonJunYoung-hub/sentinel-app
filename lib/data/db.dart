@@ -32,7 +32,7 @@ class SentinelDb {
     if (_instance != null) return _instance!;
     final db = await openDatabase(
       path ?? p.join(await getDatabasesPath(), fileName),
-      version: 2,
+      version: 3,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         await db.execute('''
@@ -55,7 +55,11 @@ class SentinelDb {
             quality       TEXT    NOT NULL DEFAULT '',
             battery       INTEGER,
             people        INTEGER,
+            occ_s         INTEGER,
             dwell_minutes INTEGER,
+            temp_c        REAL,
+            rh            REAL,
+            voc           REAL,
             uploaded      INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(device_id, seq)
           )
@@ -79,6 +83,13 @@ class SentinelDb {
           await db.execute(
             'ALTER TABLE readings ADD COLUMN dwell_minutes INTEGER',
           );
+        }
+        // v3 프레임의 공기질 10바이트. pm25/pm10 은 이미 있던 컬럼을 그대로 쓴다.
+        if (from < 3) {
+          await db.execute('ALTER TABLE readings ADD COLUMN occ_s INTEGER');
+          await db.execute('ALTER TABLE readings ADD COLUMN temp_c REAL');
+          await db.execute('ALTER TABLE readings ADD COLUMN rh REAL');
+          await db.execute('ALTER TABLE readings ADD COLUMN voc REAL');
         }
       },
     );
