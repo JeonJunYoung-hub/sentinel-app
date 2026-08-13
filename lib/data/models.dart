@@ -11,12 +11,20 @@ class NodeFlags {
   /// 노드가 자체 판단한 임계치 초과.
   static const thresholdExceeded = 0x10;
 
+  /// 프레젠스 노드에서 트래커가 돌지 않았다.
+  ///
+  /// ⚠ 이 비트가 서면 `people` 은 **인원 수가 아니라 하한선**이다 — 디바이스쪽
+  /// presence 구역이 "뭔가 움직인다"만 알려주므로 0 아니면 1이 된다.
+  /// 여러 노드의 people 을 사람 수로 더하면 안 된다.
+  static const noTracker = 0x20;
+
   static List<String> describe(int flags) => [
     if (flags & sensorFault != 0) 'sensor_fault',
     if (flags & lowBattery != 0) 'low_battery',
     if (flags & rtcUnset != 0) 'rtc_unset',
     if (flags & calibrating != 0) 'calibrating',
     if (flags & thresholdExceeded != 0) 'threshold_exceeded',
+    if (flags & noTracker != 0) 'no_tracker',
   ];
 }
 
@@ -31,6 +39,10 @@ class QualityTag {
   /// RTC 없는 노드의 카운터를 수신 시각 기준으로 역산한 값.
   /// 측정값 자체는 정확하지만 시각은 추정이다.
   static const tsDerived = 'ts_derived';
+
+  /// PM 센서가 없는 노드(프레젠스 전용)라 pm25/pm10 이 측정값이 아니다.
+  /// 스키마상 0 이 들어가 있을 뿐이니 공기질 집계·등급 판정에서 제외해야 한다.
+  static const pmAbsent = 'pm_absent';
 }
 
 class Reading {

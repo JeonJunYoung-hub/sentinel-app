@@ -5,24 +5,24 @@ import 'models.dart';
 
 /// 노드 → 앱 바이너리 전송 프레임.
 ///
-/// ⚠ 펌웨어 확정 스펙을 아직 받지 못해 아래 형식을 가정하고 구현했다.
-/// 실제 스펙이 나오면 **이 파일만** 고치면 되도록 격리해 두었다.
-/// (NFC 페이로드와 BLE 다운로드가 동일한 프레임을 쓴다고 가정)
-///
 /// 헤더 16바이트 + 레코드 N개 + CRC16 2바이트, 모든 정수는 리틀엔디언.
 ///
 /// ```
 /// off size  field
 ///   0    4  magic        'SNTL'
-///   4    1  version      = 1
-///   5    1  recordSize   = 14 (웨어러블) | 18 (거치형)
+///   4    1  version      = 1 (웨어러블) | 2 (프레젠스)
+///   5    1  recordSize   = 14 | 18
 ///   6    2  recordCount  uint16
 ///   8    8  deviceId     ASCII, 0x00 패딩
 ///  16   R*N records
 ///  end   2  crc16-ccitt  (0..end 구간)
 /// ```
 ///
-/// 레코드 14바이트 — 웨어러블 노드:
+/// **레코드는 크기가 아니라 version 으로 갈린다.** v1 과 v2 는 둘 다 14바이트라
+/// 길이만으로는 구분되지 않는다 — 펌웨어(`src/frame.h`)가 version 바이트를 두는
+/// 이유가 이것이다.
+///
+/// version 1 — 웨어러블 노드 (BMV080 + SHT40):
 /// ```
 ///   0    4  seq    uint32
 ///   4    4  ts     uint32  unix seconds (UTC)
@@ -32,14 +32,21 @@ import 'models.dart';
 ///  13    1  batt   uint8   %
 /// ```
 ///
-/// 레코드 18바이트 — 거치형 기기. 위 14바이트 뒤에 재실 정보가 붙는다:
+/// version 2 — 프레젠스 노드 (IWRL6432 mmWave). seq·ts·flags·batt 는 v1 과
+/// **같은 자리**고, 8~11 네 바이트만 다르다:
+/// ```
+///   8    1  headcount uint8   동시 최대 인원 (NO_TRACKER 면 0/1 하한선)
+///   9    1  occ_s     uint8   윈도우 중 점유였던 초
+///  10    2  dwell_s   uint16  끊기지 않은 재실 시간 (초)
+/// ```
+/// 이 노드에는 PM 센서가 없다 — [QualityTag.pmAbsent] 참고.
+///
+/// version 1 + recordSize 18 — 재실 정보를 뒤에 붙인 옛 거치형 가정 형식.
+/// 지금 이 형식을 내보내는 펌웨어는 없지만 파싱은 유지한다:
 /// ```
 ///  14    2  people uint16  구역 내 인원 수
 ///  16    2  dwell  uint16  평균 체류 시간 (분)
 /// ```
-///
-/// **거치형 판정은 recordSize 하나로 한다.** 재실 정보를 보낼 수 있는 노드는
-/// 레이더가 달린 거치형뿐이라 헤더에 종류 필드를 따로 두지 않았다.
 class SentinelPacket {
   static const magic = 0x4C544E53; // 'SNTL' little-endian
   static const headerSize = 16;
@@ -49,6 +56,9 @@ class SentinelPacket {
   static const stationaryRecordSize = 18;
   static const crcSize = 2;
   static const supportedVersion = 1;
+
+  /// 프레젠스 노드(IWRL6432) 프레임. 레코드는 v1 과 같은 14바이트다.
+  static const presenceVersion = 2;
 
   const SentinelPacket({
     required this.deviceId,
@@ -95,11 +105,14 @@ class SentinelPacket {
     final view = ByteData.sublistView(data);
 
     final version = view.getUint8(4);
-    if (version != supportedVersion) {
+    if (version != supportedVersion && version != presenceVersion) {
       throw PacketException('지원하지 않는 프레임 버전: $version');
     }
     final size = view.getUint8(5);
-    final stationary = size == stationaryRecordSize;
+
+    /// 프레젠스 노드는 레코드가 14바이트라 크기로는 안 갈린다 — version 으로 본다.
+    final presence = version == presenceVersion;
+    final stationary = presence || size == stationaryRecordSize;
 
     final crcGiven = view.getUint16(expected - crcSize, Endian.little);
     final crcCalc = crc16(data.sublist(0, expected - crcSize));
@@ -153,6 +166,7 @@ class SentinelPacket {
           QualityTag.tsFuture,
         if (ts.isBefore(reference.subtract(const Duration(days: 365))))
           QualityTag.tsStale,
+        if (presence) QualityTag.pmAbsent,
       ];
 
       readings.add(
@@ -160,14 +174,28 @@ class SentinelPacket {
           deviceId: deviceId,
           seq: view.getUint32(o, Endian.little),
           ts: ts,
-          pm25: view.getUint16(o + 8, Endian.little),
-          pm10: view.getUint16(o + 10, Endian.little),
+          // 프레젠스 노드에는 PM 센서가 없다. pm25/pm10 은 non-null 이고 SQLite
+          // 도 NOT NULL 이라 0 을 넣되, 'PM 0 = 좋음' 으로 읽히지 않게
+          // pm_absent 태그를 같이 단다. 집계에서 걸러낼 근거가 이 태그다.
+          pm25: presence ? 0 : view.getUint16(o + 8, Endian.little),
+          pm10: presence ? 0 : view.getUint16(o + 10, Endian.little),
           flags: flags,
           quality: quality,
           battery: view.getUint8(o + 13),
-          people: stationary ? view.getUint16(o + 14, Endian.little) : null,
-          dwellMinutes:
-              stationary ? view.getUint16(o + 16, Endian.little) : null,
+          people: presence
+              ? view.getUint8(o + 8)
+              : stationary
+              ? view.getUint16(o + 14, Endian.little)
+              : null,
+          // 펌웨어는 초로 보내고 모델은 분을 쓴다. 체류 시간 표시에 초 단위는
+          // 의미가 없어 여기서 줄인다.
+          // ponytail: occ_s(오프셋 9)는 담을 자리가 없어 버린다. 점유율을
+          //           보여줄 때가 오면 Reading 에 필드를 추가할 것.
+          dwellMinutes: presence
+              ? view.getUint16(o + 10, Endian.little) ~/ 60
+              : stationary
+              ? view.getUint16(o + 16, Endian.little)
+              : null,
         ),
       );
     }

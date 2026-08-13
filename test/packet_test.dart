@@ -174,4 +174,103 @@ void main() {
     });
   });
 
+  group('version 2 — 프레젠스 노드 (IWRL6432)', () {
+    /// 펌웨어 `src/frame.c` 의 sntl_encode_header/record 를 바이트 단위로 그대로
+    /// 흉내낸다. encode() 는 v1 만 쓰므로 여기서 손으로 짓는다 — 이 테스트가
+    /// 잡아야 하는 게 정확히 "앱과 펌웨어의 바이트 해석이 어긋나는 것"이라
+    /// 앱 인코더를 재사용하면 의미가 없다.
+    Uint8List v2Frame({
+      String deviceId = 'PRBA5CCE',
+      int seq = 1290,
+      int ts = 38688,
+      int headcount = 1,
+      int occS = 30,
+      int dwellS = 8603,
+      int flags = 0x24, // RTC_UNSET | NO_TRACKER
+      int batt = 100,
+    }) {
+      final data = Uint8List(16 + 14 + 2);
+      final view = ByteData.sublistView(data);
+
+      view.setUint32(0, SentinelPacket.magic, Endian.little);
+      view.setUint8(4, SentinelPacket.presenceVersion);
+      view.setUint8(5, SentinelPacket.recordSize);
+      view.setUint16(6, 1, Endian.little);
+      for (var i = 0; i < deviceId.length && i < 8; i++) {
+        view.setUint8(8 + i, deviceId.codeUnitAt(i));
+      }
+
+      view.setUint32(16, seq, Endian.little);
+      view.setUint32(20, ts, Endian.little);
+      view.setUint8(24, headcount);
+      view.setUint8(25, occS);
+      view.setUint16(26, dwellS, Endian.little);
+      view.setUint8(28, flags);
+      view.setUint8(29, batt);
+
+      view.setUint16(30, SentinelPacket.crc16(data.sublist(0, 30)),
+          Endian.little);
+      return data;
+    }
+
+    final receivedAt = DateTime.utc(2026, 8, 13, 6, 3, 10);
+
+    test('v2 프레임을 던지지 않고 읽는다', () {
+      // 회귀 방지: 예전 앱은 여기서 '지원하지 않는 프레임 버전: 2' 를 던졌고,
+      // 그래서 BLE 는 붙는데 화면에 아무것도 안 떴다.
+      final packet = SentinelPacket.parse(v2Frame(), now: receivedAt);
+
+      expect(packet.deviceId, 'PRBA5CCE');
+      expect(packet.stationary, isTrue);
+
+      final r = packet.readings.single;
+      expect(r.seq, 1290);
+      expect(r.people, 1, reason: 'headcount 는 오프셋 8의 uint8');
+      expect(r.dwellMinutes, 143, reason: 'dwell_s 8603초 → 143분');
+      expect(r.battery, 100);
+      expect(r.flags & NodeFlags.noTracker, isNonZero);
+      expect(r.hasOccupancy, isTrue);
+    });
+
+    test('PM 은 측정값이 아니라 pm_absent 로 표시된다', () {
+      final r = SentinelPacket.parse(v2Frame(), now: receivedAt).readings.single;
+
+      expect(r.pm25, 0);
+      expect(r.pm10, 0);
+      expect(r.quality, contains(QualityTag.pmAbsent));
+    });
+
+    test('v1 과 겹치는 필드는 같은 자리에서 읽힌다', () {
+      // 8~11 네 바이트만 다르다는 전제가 깨지면 여기서 걸린다.
+      final r = SentinelPacket.parse(
+        v2Frame(seq: 7, ts: 100, flags: 0, batt: 42),
+        now: receivedAt,
+      ).readings.single;
+
+      expect(r.seq, 7);
+      expect(r.battery, 42);
+      expect(r.ts, DateTime.fromMillisecondsSinceEpoch(100 * 1000, isUtc: true),
+          reason: 'RTC_UNSET 가 없으면 ts 를 그대로 쓴다');
+      expect(r.quality, isNot(contains(QualityTag.tsDerived)));
+    });
+
+    test('CRC 가 틀리면 여전히 거부한다', () {
+      final bad = v2Frame();
+      bad[30] ^= 0xFF;
+
+      expect(() => SentinelPacket.parse(bad, now: receivedAt),
+          throwsA(isA<PacketException>()));
+    });
+
+    test('모르는 버전은 계속 거부한다', () {
+      final future = v2Frame();
+      future[4] = 3;
+      // CRC 를 다시 맞춰 줘야 버전 검사까지 도달한다.
+      ByteData.sublistView(future).setUint16(
+          30, SentinelPacket.crc16(future.sublist(0, 30)), Endian.little);
+
+      expect(() => SentinelPacket.parse(future, now: receivedAt),
+          throwsA(isA<PacketException>()));
+    });
+  });
 }
